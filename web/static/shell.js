@@ -555,7 +555,7 @@
     var look = acts ? acts.look() : null;
     moved(look);
     els.line.textContent = list.syncLine({ copy: state, at: shown ? shown.at : 0, saved: !!shown && shown.saved, stored: !!shown && shown.stored,
-      status: status, behind: behind, erase: eraseState, mail: acts ? acts.syncing() : null, none: !!look && look.none }, Date.now());
+      status: status, behind: behind, erase: eraseState, mail: acts ? acts.syncing() : null }, Date.now());
     var note = eraseState === 'failed' ? "The saved copy couldn't be erased." : failed && failed.length ? "Couldn't read " + failed.join(', ') + '.' : '';
     els.note.textContent = note;
     if (note) els.note.removeAttribute('hidden');

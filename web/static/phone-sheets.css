@@ -26,6 +26,8 @@
 :where(body[data-phone]) #status .tic .ico path { transform-box: view-box; }
 :where(body[data-phone]) #status .tic .ico[data-ico=trash] path { transform-origin: 12px 3.5px; }
 :where(body[data-phone]) #status .tic .ico[data-ico=later] circle { display: none; }
+:where(body[data-phone]) #status .tic .from { opacity: 0; }
+:where(body[data-phone]) #status.error .tic { color: inherit; }
 :where(body[data-phone]) #status[data-folded] { gap: 0; }
 :where(body[data-phone]) #status[data-folded] .ring .head { opacity: 1; }
 :where(body[data-phone]) #status[data-folded] .tic .ico { opacity: 0; }

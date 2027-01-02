@@ -388,26 +388,11 @@ body:not(.split) #tube {
   background: none;
   border: 0;
   cursor: pointer;
-  transition: opacity 600ms;
 }
 #sync[hidden] { display: none; }
-#sync.gone { opacity: 0; }
 #sync:hover .text { text-decoration: underline; text-underline-offset: 3px; }
 #sync:focus-visible { outline: 1px dashed var(--accent); }
 #sync.hot .text { color: var(--accent-hot); }
-/* The check: a ring that closes, then the tick draws. */
-#sync .sico { display: inline-grid; width: 0; opacity: 0; overflow: hidden; vertical-align: -3px; }
-#sync.done .sico { width: 14px; opacity: 1; margin-right: 0.6ch; }
-#sync .sico svg { width: 14px; height: 14px; overflow: visible; }
-#sync .sico circle { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 0.28 1; }
-#sync .sico path { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; }
-#sync.done.drawn .sico circle { stroke-dasharray: 1 0; transition: stroke-dasharray 320ms cubic-bezier(.2, .8, .2, 1); }
-#sync.done.drawn .sico path { stroke-dashoffset: 0; transition: stroke-dashoffset 260ms cubic-bezier(.2, .8, .2, 1) 240ms; }
-@media (prefers-reduced-motion: reduce) {
-  #sync.done .sico circle { stroke-dasharray: 1 0; }
-  #sync.done .sico path { stroke-dashoffset: 0; }
-  #sync { transition: none; }
-}
 /* The version nudge (client only): a muted tail after whatever the line
    says, in its own colour whatever the state's. */
 #sync .nudge { color: var(--muted); }
@@ -1240,10 +1225,13 @@ body[data-keys=compose] #keybar .keys[data-for=compose] { display: block; }
 #status .tic .ico path { transform-box: view-box; }
 #status .tic .ico[data-ico=trash] path { transform-origin: 12px 3.5px; }
 #status .tic .ico[data-ico=later] circle { display: none; }
+#status .tic .from { opacity: 0; }
+#status.error .tic { color: inherit; }
 #status[data-folded] { gap: 0; }
 #status[data-folded] .ring .head { opacity: 1; }
 #status[data-folded] .tic .ico { opacity: 0; }
 #status[data-folded] { padding: 4px; border-radius: 18px; }
+#status[data-bare] { gap: 0; padding: 4px; border-radius: 18px; }
 #status[data-folded] > .msg { width: 0; padding: 0; overflow: hidden; white-space: nowrap; opacity: 0; }
 #status[data-folded] button.undo { width: 0; padding: 0; overflow: hidden; white-space: nowrap; color: transparent; background: none; }
 #status[data-folded] button.undo::after { content: "z"; position: absolute; inset: 0; display: grid; place-items: center; font-size: 11px; color: var(--accent); border-radius: 18px; }
@@ -1642,22 +1630,10 @@ main.compose form[data-drop=attach] { outline-offset: 4px; }
 main.compose form[data-drop] .actions::after { margin-left: auto; align-self: center; color: var(--muted); }
 main.compose form[data-drop=text] .actions::after { content: "drop: image in the text"; }
 main.compose form[data-drop=attach] .actions::after { content: "drop: attach"; }
-/* Sending: the form holds still under a sweep until the redirect lands. */
+/* Sending: the form holds still until the redirect lands; the toast says it. */
 main.compose form.sending > :not(.actions),
 main.compose form.sending .discard { opacity: 0.45; transition: opacity 200ms; }
 main.compose form.sending .send { cursor: progress; }
-main.compose form.sending .send::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  width: 40%;
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--bg) 45%, transparent), transparent);
-  animation: send-sweep 1.1s ease-in-out infinite;
-}
-@keyframes send-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-@media (prefers-reduced-motion: reduce) {
-  main.compose form.sending .send::after { animation: none; display: none; }
-}
 
 /* Suggestions overlay the rows below the field. */
 ul.suggest {
@@ -2364,11 +2340,6 @@ body[data-phone] main.card .files button.remove { font-size: var(--t-title3); li
 body[data-phone] main.card .files li.up::after { height: 3px; }
 body[data-phone] main.card.sending .fields,
 body[data-phone] main.card.checking .fields { opacity: 0.5; transition: opacity 200ms; }
-body[data-phone] main.card.sending .top .send .ico { animation: card-sending 1.1s ease-in-out infinite; }
-@keyframes card-sending { 50% { opacity: 0.45; } }
-@media (prefers-reduced-motion: reduce) {
-  body[data-phone] main.card.sending .top .send .ico { animation: none; }
-}
 
 /* The key bar holds the toast in the markup; on the phone the bar is an
    empty, untouchable layer. */

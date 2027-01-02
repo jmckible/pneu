@@ -1178,7 +1178,7 @@
     history.replaceState(history.state, '', location.pathname + location.search);
     apply(settle(pendingSend(), { sent: true }));
     // app.js's stored flash (its FLASH_KEY), shown when it loads just after.
-    session(function (s) { s.setItem('pneu:flash', JSON.stringify({ text: 'Sent', at: Date.now() })); });
+    session(function (s) { s.setItem('pneu:flash', JSON.stringify({ text: 'Sent', at: Date.now(), ico: 'tick', from: 'send' })); });
   }
 
   // ===========================================================================
@@ -1207,6 +1207,14 @@
     var fromAddr = card ? form.querySelector('.from-addr') : null;
 
     function flash(text, kind) { if (Pneu.flash) Pneu.flash(text, kind); }
+    // sendingToast: the toast while a send is out (toast.js), gone with it.
+    var toasting = false;
+    function sendingToast(on) {
+      if (on === toasting) return;
+      toasting = on;
+      if (on && Pneu.flash) Pneu.flash('Sending…', '', null, 0, { ico: 'send', busy: -1 });
+      else if (!on && Pneu.hideFlash) Pneu.hideFlash();
+    }
     // Under a modal dialog the form is inert: its body can't take the focus,
     // which an edit needs.
     function modal() { return document.querySelector('dialog[open]'); }
@@ -1484,10 +1492,10 @@
       if (!card) return;
       var busy = submitting || !!pending || !!sendAsk;
       card.classList.toggle('sending', submitting);
+      sendingToast(submitting);
       card.classList.toggle('checking', !!pending && !submitting);
       if (fieldsEl) fieldsEl.inert = busy;
       if (busy) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
-      if (titleEl) titleEl.textContent = submitting ? 'Sending…' : titleText;
       var clip = form.querySelector('button.attach'), send = form.querySelector('button.send');
       if (clip) clip.disabled = busy;
       if (send) send.disabled = busy || !recipients() || reading.length > 0 || live().some(function (f) { return f.state === 'up'; });
@@ -1548,7 +1556,7 @@
         // Sent: its thread, or the last list, with the desk's toast.
         submitting = true; // no pagehide save
         base = '';
-        session(function (s) { s.setItem('pneu:flash', JSON.stringify({ text: 'Sent', at: Date.now() })); });
+        session(function (s) { s.setItem('pneu:flash', JSON.stringify({ text: 'Sent', at: Date.now(), ico: 'tick', from: 'send' })); });
         leaveCard(tri.threadPath(a.dest) || lastList());
         return;
       }
@@ -1765,15 +1773,14 @@
       if (saveTimer) save();
     });
     var sendBtn = form.querySelector('button.send');
-    var sendLabel = sendBtn ? sendBtn.textContent : '';
     function sending(on) {
       submitting = on;
       if (card) { cardState(); return; }
       form.classList.toggle('sending', on);
+      sendingToast(on);
       // inert, not disabled: disabled fields would drop out of the POST.
       form.inert = on;
       if (on) form.setAttribute('aria-busy', 'true'); else form.removeAttribute('aria-busy');
-      if (sendBtn) sendBtn.textContent = on ? 'Sending' : sendLabel;
     }
     form.addEventListener('submit', function (e) {
       // The phone's native submit (Enter in a field, a keyboard's Go) never

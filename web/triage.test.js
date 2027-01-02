@@ -899,3 +899,24 @@ test('advanceStep: undone or moved stops, a hold stays, hidden goes back to the 
   assert.equal(T.advanceStep(s({ hidden: 0 })), 'list');
   for (const v of [null, undefined, {}, 'go']) assert.equal(T.advanceStep(v), 'stop', JSON.stringify(v));
 });
+
+test('new mail is unread rows with a message the list didn\'t have; one that may only have moved up a full page isn\'t', () => {
+  const row = (key, ids, unread = true) => ({ key, ids, unread });
+  const was = [row('a', ['1', '2'], false), row('b', ['3'])];
+  assert.equal(T.newMail(was, was, false), 0);
+  assert.equal(T.newMail(was, [row('n', ['9']), ...was], false), 1);
+  assert.equal(T.newMail(was, [row('n', ['9'], false), ...was], false), 0, 'read elsewhere');
+  assert.equal(T.newMail(was, [row('a', ['1', '2', '4']), was[1]], false), 1, 'a reply');
+  assert.equal(T.newMail(was, [row('a', ['1', '2', '4'], false), was[1]], false), 0, 'your own reply');
+  assert.equal(T.newMail(was, [...was, row('z', ['0'])], false), 1, 'under the rest of a short list');
+  assert.equal(T.newMail(was, [...was, row('z', ['0'])], true), 0, 'up from the next page');
+  assert.equal(T.newMail([], [row('n', ['9'])], false), 1);
+  assert.equal(T.newMail([row('constructor', ['1'])], [row('toString', ['1'])], false), 1);
+});
+
+test('a sync\'s answer claims no more than it knows', () => {
+  assert.deepEqual(T.syncWords({ changed: true, fresh: 2 }), { text: '2 new', kind: '' });
+  assert.deepEqual(T.syncWords({ changed: true, fresh: 0 }), { text: 'Updated', kind: '' });
+  assert.deepEqual(T.syncWords({ changed: false, fresh: 0 }), { text: 'No new mail', kind: '' });
+  assert.deepEqual(T.syncWords({ sick: ['personal', 'work'], changed: true, fresh: 2 }), { text: 'personal: sync failing +1', kind: 'error' });
+});

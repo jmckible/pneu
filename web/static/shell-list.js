@@ -264,8 +264,7 @@ var pneuList = (function () {
   // rows), saved (it holds that proof too), status (checking, offline,
   // failed or ok), behind (the check's answer named other rows than these,
   // which are being fetched), erase (null, erasing, erased or failed), mail (the
-  // accounts a Sync asked for is still checking, none named yet, or null),
-  // none (a Sync's answer was the list as it was: shell-act.js look).
+  // accounts a Sync asked for is still checking, none named yet, or null).
   // Rows proved within QUIET, saved, with no connection or check missing,
   // say nothing (''), and so do stored ones proved within it while the
   // check hasn't answered: a line its answer would take back isn't said.
@@ -274,7 +273,6 @@ var pneuList = (function () {
     var why = WHY_NOT[s.status] || '';
     if (s.erase === 'erasing') return "Erasing this phone's copy…";
     if (s.mail && s.status !== 'offline') return 'Checking ' + (s.mail.length ? s.mail.join(', ') + ' ' : '') + 'for mail…';
-    if (s.none && !why && !s.erase) return 'No new mail';
     if (s.copy === 'none') {
       if (s.erase === 'erased') return 'Nothing is saved on this phone.';
       if (s.status === 'checking') return 'Nothing is saved on this phone yet. It needs a connection.';

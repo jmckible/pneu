@@ -336,7 +336,7 @@ function session() {
 // without Web Locks. o.path, o.search, o.state.
 function page(W, o) {
   o = o || {};
-  const P = { W, went: [], toasts: [], sheets: [], flashes: [], xhrs: [], quota: false, gone: false, locked: !o.desk && !o.noLocks };
+  const P = { W, went: [], toasts: [], sheets: [], flashes: [], busy: null, xhrs: [], quota: false, gone: false, locked: !o.desk && !o.noLocks };
   const doc = new Node(null, '#document');
   doc.ownerDocument = doc;
   doc.nodeType = 9;
@@ -405,7 +405,8 @@ function page(W, o) {
   const Pneu = {
     triage: tri,
     touch: o.desk ? null : touch,
-    flash: (text, kind) => P.flashes.push({ text, kind }),
+    flash: (text, kind, action, ms, more) => { if (more && more.busy) P.busy = text; else P.flashes.push({ text, kind }); },
+    hideFlash: () => { P.busy = null; },
     storedView: () => '/later',
     writeHeaders: (hd) => Object.assign({}, hd, { 'X-Pneu-Window': 'w1' }),
     assembleMailDocument: (html) => ({ srcdoc: html }),
@@ -533,11 +534,11 @@ test('no send unless the draft with pending is stored first: a full store or ano
   assert.equal(P.note(), C.CHECKING);
 });
 
-test('while the send is out the card is Sending…, inert, Send and the paperclip off, and no settle asks; hidden, a settle may', async () => {
+test('while the send is out the toast is Sending…, the card inert, Send and the paperclip off, and no settle asks; hidden, a settle may', async () => {
   const W = world();
   const P = await typed(W);
   await P.send();
-  assert.equal(P.q('.top .title').textContent, 'Sending…');
+  assert.deepEqual([P.busy, P.q('.top .title').textContent], ['Sending…', 'New Message']);
   assert.deepEqual([P.inert(), P.sendOff(), P.q('button.attach').disabled, P.q('form').getAttribute('aria-busy')], [true, true, true, 'true']);
   P.hello(false);
   assert.equal(W.posted('/send/settle').length, 0);
@@ -1332,7 +1333,7 @@ test('the retry cap\'s maybe shows on a card whose own send never answered', asy
     await W.advance(2000);
   }
   assert.equal(W.posted('/send/settle').length, 150);
-  assert.deepEqual([A.q('.top .title').textContent, A.note()], ['Sending…', C.TOLD.maybe]);
+  assert.deepEqual([A.busy, A.note()], ['Sending…', C.TOLD.maybe]);
 });
 
 test('a card whose draft was deleted, back from the cache, leaves at once', async () => {
@@ -1378,7 +1379,7 @@ test('a retired send\'s late answer is nobody\'s, with a second send out: that o
   assert.equal(W.posted('/send').length, 2);
   W.posted('/send')[0].answer(200, JSON.stringify(SENT));
   await settled();
-  assert.deepEqual([A.q('.top .title').textContent, A.inert(), A.went, W.draft(KEY).pending.id], ['Sending…', true, [], PID2]);
+  assert.deepEqual([A.busy, A.inert(), A.went, W.draft(KEY).pending.id], ['Sending…', true, [], PID2]);
   await W.answer('/send', 200, SENT);
   assert.deepEqual(A.went, ['replace /t/personal/1f']);
 });

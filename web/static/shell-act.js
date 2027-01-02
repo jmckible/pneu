@@ -26,7 +26,7 @@ var pneuAct = (function () {
   var WRITE_MS = 40000;
   // How long a toast stays: with an Undo, an error, anything else; and a
   // plain one handed over by another page counts from when it was shown.
-  var UNDO_MS = 10000, ERROR_MS = 6000, SAID_MS = 4000;
+  var UNDO_MS = 10000, ERROR_MS = 6000, SAID_MS = 4000, TICK_MS = 2500;
   // A run of view events is one check-in, once this has passed without
   // another, and at most this after the first.
   var VIEW_MS = 500, VIEW_MOST_MS = 3000;
@@ -37,9 +37,11 @@ var pneuAct = (function () {
   // end.
   var SYNC_MS = 60000;
   // The mark's answer to a Sync: the most it waits for the list after the
-  // sync has ended, and how long the line says there is no new mail. Its
+  // sync has ended. Its
   // retrace and its end are touch.js's (LOOP_MS, ENDING_MS).
-  var ANSWER_MS = 4000, NONE_MS = 2000;
+  var ANSWER_MS = 4000;
+  // A list this long goes on past its page (shell-list.js ROWS_MAX).
+  var ROWS_MAX = 50;
 
   var CHANGED = 'The list changed: nothing done';
   var ERASED = "This phone's copy was erased: reopen pneu to act on mail.";
@@ -81,7 +83,8 @@ var pneuAct = (function () {
 
   // handed is a toast left by another page (app.js flashLater) as it is
   // now: {text, kind, undo: {id, until} or null, ms}, or null when there
-  // is none or its time is up.
+  // is none or its time is up. ico is 'tick' for something done (compose.js
+  // Sent), and from the icon that gives way to it.
   function handed(json, now) {
     var v = null;
     try { v = JSON.parse(json); } catch (e) { return null; }
@@ -92,7 +95,7 @@ var pneuAct = (function () {
       if (typeof u.id !== 'string' || !/^[0-9a-f]{1,64}$/.test(u.id) || typeof u.until !== 'number' || !(u.until > now)) return null;
       return { text: v.text, kind: kind, undo: { id: u.id, until: u.until }, ms: Math.min(u.until - now, UNDO_MS) };
     }
-    return now - v.at < SAID_MS ? { text: v.text, kind: kind, undo: null, ms: 0 } : null;
+    return now - v.at < SAID_MS ? { text: v.text, kind: kind, undo: null, ms: v.ico === 'tick' ? TICK_MS : 0, ico: v.ico === 'tick' ? 'tick' : '', from: v.from === 'send' ? 'send' : '' } : null;
   }
 
   function encoded(ids) { return ids.map(encodeURIComponent).join(' '); }
@@ -154,11 +157,12 @@ var pneuAct = (function () {
     }
     // ico is the action's, for the ring; the toast draws bare alone where
     // text begins with it, and folds into its Undo (toast.js).
-    function flash(text, kind, undoable, ms, bare, ico) {
+    function flash(text, kind, undoable, ms, bare, ico, from) {
       if (dead) return;
       if (bare === undefined) bare = text;
       if (muted) text = bare;
       if (!text) return;
+      if (!ico && kind === 'error') ico = 'alert';
       var up = !!said;
       clearTimeout(hide);
       toast = undoable || null;
@@ -174,7 +178,7 @@ var pneuAct = (function () {
           else undo(mine.id);
         } };
       }
-      drawn.show(page.els.status, { text: text, short: bare, ico: ico, undo: btn }, up);
+      drawn.show(page.els.status, { text: text, short: bare, ico: ico, undo: btn, from: from }, up);
       page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show');
       hide = setTimeout(quiet, ms);
     }
@@ -192,7 +196,7 @@ var pneuAct = (function () {
       }), Date.now());
       if (!v) return;
       var e = v.undo && tri.take(loadStack(), v.undo.id).entry;
-      flash(v.text, v.kind, e && e.sweep ? null : v.undo, v.ms, !e ? '' : e.action === 'attention' || e.action === 'rule' ? v.text : tri.label(e.action), e ? drawn.iconOf(e.action) : '');
+      flash(v.text, v.kind, e && e.sweep ? null : v.undo, v.ms, !e ? '' : e.action === 'attention' || e.action === 'rule' ? v.text : tri.label(e.action), e ? drawn.iconOf(e.action) : v.ico, v.from);
     }
 
     // carry hands the Undo showing to the document a reload brings, in the
@@ -637,15 +641,15 @@ var pneuAct = (function () {
     // one begun after that has ended with the list as the server has it;
     // end, the retrace's end once the answer is known (0 before).
     // ending is the answer showing: the empty mark's ('new' or 'done'),
-    // or the row's mark fading whole ('fade'); and noneUntil until when
-    // the line says there is no new mail.
-    var tide = null, tideTimer = 0, ending = null, endTimer = 0, noneUntil = 0, noneTimer = 0;
+    // or the row's mark fading whole ('fade').
+    // rows is the list as it was, for counting what is new in it, and
+    // changed says one of the syncs pulled something.
+    var tide = null, tideTimer = 0, ending = null, endTimer = 0;
+    function rowsNow() { return page.rows().map(function (x) { return { key: x.row.account + '/' + x.row.thread, ids: x.row.ids.concat(x.row.rest), unread: x.row.unread }; }); }
     function threadKeys() { return page.rows().map(function (x) { return x.row.account + '/' + x.row.thread; }); }
     function begin() {
       clearTimeout(endTimer);
-      clearTimeout(noneTimer);
       ending = null;
-      noneUntil = 0;
       if (tide) {
         // A Sync asked while the last one's accounts are still out: the
         // retrace goes on, and waits for this one too.
@@ -653,7 +657,7 @@ var pneuAct = (function () {
         tide.quiet = tide.end = 0;
         return;
       }
-      tide = { at: Date.now(), big: page.rows().length === 0, before: threadKeys(), fresh: false, failed: false, quiet: 0, begun: 0, checked: false, end: 0 };
+      tide = { at: Date.now(), big: page.rows().length === 0, before: threadKeys(), rows: rowsNow(), changed: false, fresh: false, failed: false, quiet: 0, begun: 0, checked: false, end: 0 };
     }
     function moving() { return !window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
     // tend moves the tide on by the clock and what is known, and has a
@@ -698,8 +702,9 @@ var pneuAct = (function () {
     // finish ends the tide with its answer: new mail pops the empty mark
     // once, and it fades as the rows arrive; anything else fades its ink;
     // the row's mark, with rows, fades whole either way.
-    // A check-in that found nothing new has the line say so, once; a sync
-    // that failed or couldn't be checked says nothing more.
+    // The toast says what came of it (tri.syncWords), but never over a
+    // standing Undo or a failure; a sync that failed or couldn't be
+    // checked says nothing more.
     function finish(now) {
       var t = tide;
       tide = null;
@@ -708,19 +713,15 @@ var pneuAct = (function () {
         ending = null;
         if (!dead) page.said();
       }, touch.ENDING_MS);
-      if (!t.fresh && t.checked && !t.failed) {
-        noneUntil = now + NONE_MS;
-        noneTimer = setTimeout(function () { if (!dead) page.said(); }, NONE_MS);
-      }
+      if (t.failed || !t.fresh && !t.checked || toast || said && said.kind === 'error') return;
+      flash(tri.syncWords({ changed: t.changed || t.fresh, fresh: tri.newMail(t.rows, rowsNow(), page.rows().length >= ROWS_MAX) }).text, '', null, TICK_MS, undefined, 'tick');
     }
     // dropTide ends the tide with no answer: the page left the front, or
     // retired.
     function dropTide() {
       clearTimeout(tideTimer);
       clearTimeout(endTimer);
-      clearTimeout(noneTimer);
       tide = ending = null;
-      noneUntil = 0;
     }
 
     // ---- the stream -----------------------------------------------------------------
@@ -793,7 +794,9 @@ var pneuAct = (function () {
       // A sync's end; a push's, which sends labels, isn't one.
       es.addEventListener('sync', function (e) {
         var d = data(e);
-        if (!dead && d && d.op !== 'push') synced(d.account);
+        if (dead || !d || d.op === 'push') return;
+        if (tide && d.changed === true) tide.changed = true;
+        synced(d.account);
       });
       return es;
     }
@@ -827,10 +830,10 @@ var pneuAct = (function () {
       // (loop, the row's mark retracing; big, the empty mark's ink; fade,
       // the row's mark at its end; new or done, the empty mark's answer;
       // null), pull, a pull has crossed
-      // into a Sync, and none, the line is to say there is no new mail.
+      // into a Sync.
       look: function () {
         tend();
-        return { mark: tide ? (tide.big ? 'big' : 'loop') : ending, pull: pull.popped(), none: Date.now() < noneUntil };
+        return { mark: tide ? (tide.big ? 'big' : 'loop') : ending, pull: pull.popped() };
       },
       // checked: a check-in, the id'th begun (page.begun), has ended, how:
       // ok (the list drawn is the server's), held (what it brought waits

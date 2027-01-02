@@ -544,15 +544,6 @@ test('the line under the title says what the latest check-in found and when the 
     [{ copy: 'stored', status: 'offline', at: new Date(2026, 11, 12, 9, 5).getTime() }, 'Saved copy from Dec 12 · no connection'],
     [{ copy: 'stored', status: 'failed' }, "Saved copy from 3:00 PM · couldn't check"],
     [{ copy: 'stored', status: 'ok' }, 'Saved copy from 3:00 PM'],
-    // A Sync whose answer was the list as it was says so, once, unless
-    // something else is to be said.
-    [{ copy: 'proved', none: true }, 'No new mail'],
-    [{ copy: 'proved', at: now - 2 * DAY, none: true }, 'No new mail'],
-    [{ copy: 'proved', none: true, mail: [] }, 'Checking for mail…'],
-    [{ copy: 'proved', none: true, status: 'offline' }, 'Loaded just now · no connection'],
-    [{ copy: 'proved', none: true, status: 'failed' }, "Loaded just now · couldn't check"],
-    [{ copy: 'stored', none: true, erase: 'erasing' }, "Erasing this phone's copy…"],
-    [{ copy: 'none', none: true, erase: 'erased' }, 'Nothing is saved on this phone.'],
     [{ copy: 'proved', none: false }, ''],
   ];
   for (const [s, want] of rows) assert.equal(line(s), want, JSON.stringify(s));
@@ -3495,7 +3486,10 @@ test('a toast in hand is taken only while it has time left', () => {
   assert.equal(A.handed(JSON.stringify(u), NOW + 7000), null);
   assert.equal(A.handed(JSON.stringify({ ...u, undo: { id: 'ab1', until: NOW + 1e9 } }), NOW).ms, 10000);
   for (const bad of [{ id: 'zz', until: NOW + 1 }, { id: 'ab1' }, { id: 'ab1', until: 'x' }]) assert.equal(A.handed(JSON.stringify({ ...u, undo: bad }), NOW), null);
-  assert.deepEqual(A.handed(JSON.stringify({ text: 'x', at: NOW - 3999, kind: 'error' }), NOW), { text: 'x', kind: 'error', undo: null, ms: 0 });
+  assert.deepEqual(A.handed(JSON.stringify({ text: 'x', at: NOW - 3999, kind: 'error' }), NOW), { text: 'x', kind: 'error', undo: null, ms: 0, ico: '', from: '' });
+  const sent = { text: 'Sent', at: NOW, ico: 'tick', from: 'send' };
+  assert.deepEqual(A.handed(JSON.stringify(sent), NOW), { text: 'Sent', kind: '', undo: null, ms: 2500, ico: 'tick', from: 'send' });
+  assert.deepEqual(A.handed(JSON.stringify({ ...sent, ico: 'x', from: 'x' }), NOW), { text: 'Sent', kind: '', undo: null, ms: 0, ico: '', from: '' });
   assert.equal(A.handed(JSON.stringify({ text: 'x', at: NOW - 4000 }), NOW), null);
   for (const t of [null, '', '{', 'null', '3', '{"text":3}']) assert.equal(A.handed(t, NOW), null, String(t));
 });
@@ -8763,6 +8757,12 @@ const lines = (L) => {
   Object.defineProperty(line, 'textContent', { get() { return desc.get.call(this); }, set(v) { got.push(v); desc.set.call(this, v); }, configurable: true });
   return got;
 };
+// toasts: every toast drawn from now on, by its words.
+const toasts = (L) => {
+  const got = [], s = L.byId.status, set = s.replaceChildren;
+  s.replaceChildren = function (...a) { set.apply(this, a); got.push(a.map((c) => c.textContent).find(Boolean)); };
+  return got;
+};
 
 test('with no rows a pull draws the empty mark\'s ink, not the one over the title, and pops it', async () => {
   const { st, L } = await emptied();
@@ -8779,10 +8779,10 @@ test('with no rows a pull draws the empty mark\'s ink, not the one over the titl
   await advance(st, 0);
 });
 
-test('while a Sync is out the row\'s mark retraces; once the list is checked it ends whole and fades, and the line says nothing new once', async () => {
+test('while a Sync is out the row\'s mark retraces; once the list is checked it ends whole and fades, and the toast says nothing new once', async () => {
   const { st, L } = await pulling();
   const t0 = pullAt(st, L);
-  const got = lines(L);
+  const got = toasts(L);
   assert.equal(L.motion(), 'loop');
   await advance(st, 2200);
   assert.deepEqual([L.motion(), said(L)], ['loop', CHECKING_MAIL]);
@@ -8798,17 +8798,16 @@ test('while a Sync is out the row\'s mark retraces; once the list is checked it 
   await advance(st, t0 + 2999 - st.clock);
   assert.equal(L.motion(), 'loop');
   await advance(st, 1);
-  assert.deepEqual([L.motion(), said(L)], ['fade', 'No new mail']);
+  assert.deepEqual([L.motion(), said(L), L.toast()], ['fade', '', 'No new mail']);
   // Whole, it fades, and then nothing of it is drawn.
   await advance(st, 799);
   assert.equal(L.motion(), 'fade');
   await advance(st, 1);
-  assert.deepEqual([L.motion(), said(L)], [null, 'No new mail']);
-  await advance(st, 1199);
-  assert.equal(said(L), 'No new mail');
+  assert.deepEqual([L.motion(), L.toast()], [null, 'No new mail']);
+  await advance(st, 1699);
+  assert.equal(L.toast(), 'No new mail');
   await advance(st, 1);
-  assert.equal(said(L), '');
-  assert.equal(got.filter((w) => w === 'No new mail').length > 0 && got.lastIndexOf('No new mail') < got.length - 1, true);
+  assert.deepEqual(got, ['No new mail']);
   assert.deepEqual([L.motion(), L.toast()], [null, null]);
 });
 
@@ -8833,10 +8832,10 @@ test('a pull as the row\'s mark fades ends the fade and draws it; a touch that p
   assert.equal(L.motion(), 'loop');
 });
 
-test('new mail on an empty inbox: the empty mark ends its cycle, pops and fades as the rows arrive, and the line says nothing of it', async () => {
+test('new mail on an empty inbox: the empty mark ends its cycle, pops and fades as the rows arrive, and the toast counts it', async () => {
   const { st, L } = await emptied();
   const t0 = pullAt(st, L);
-  const got = lines(L);
+  const got = toasts(L);
   await advance(st, 800);
   st.change((d) => { d.rows = goodDoc().rows.slice(0, 1); });
   L.stream().say('sync', { account: 'personal', op: 'pull' });
@@ -8850,27 +8849,46 @@ test('new mail on an empty inbox: the empty mark ends its cycle, pops and fades 
   assert.equal(L.motion(), 'new');
   await advance(st, 1);
   assert.equal(L.motion(), null);
-  assert.equal(got.includes('No new mail'), false);
+  assert.deepEqual(got, ['1 new']);
 });
 
-test('a row new among others ends the row\'s mark with no word; a list that only changed is nothing new', async () => {
-  for (const [name, change, none] of [
-    ['a new thread', (d) => { d.rows.unshift({ ...goodDoc().rows[0], thread: '0000000000000fff', url: '/t/personal/0000000000000fff', subject: 'New', ids: ['n@x.example'], rest: [] }); }, false],
-    ['a thread read', (d) => { d.rows[0].unread = false; }, true],
+test('a row new among others, or a message new in one, is counted; a list that only changed is not new mail', async () => {
+  const NEW = { ...goodDoc().rows[0], thread: '0000000000000fff', url: '/t/personal/0000000000000fff', subject: 'New', unread: true, ids: ['n@x.example'], msg: 'n@x.example', rest: [] };
+  for (const [name, change, pulled, want] of [
+    ['a new thread', (d) => { d.rows.unshift(NEW); }, true, '1 new'],
+    ['a new thread, read', (d) => { d.rows.unshift({ ...NEW, unread: false }); }, true, 'Updated'],
+    ['a message in a thread there', (d) => { d.rows[0].unread = true; d.rows[0].ids = d.rows[0].ids.concat('n@x.example'); }, true, '1 new'],
+    ['a thread read', (d) => { d.rows[0].unread = false; }, false, 'No new mail'],
+    ['mail the list doesn\'t show', () => {}, true, 'Updated'],
   ]) {
     const { st, L } = await pulling();
     pullAt(st, L);
-    const got = lines(L);
+    const got = toasts(L);
     st.change(change);
-    L.stream().say('sync', { account: 'personal', op: 'pull' });
+    L.stream().say('sync', { account: 'personal', op: 'pull', changed: pulled });
     L.stream().say('sync', { account: 'work', op: 'pull' });
     await advance(st, 1500);
     // The row's mark fades, new mail or not: the empty mark is nobody's
     // answer while there are rows.
-    assert.deepEqual([L.motion(), got.includes('No new mail')], ['fade', none], name);
+    assert.deepEqual([L.motion(), got], ['fade', [want]], name);
     await advance(st, 800);
     assert.equal(L.motion(), null, name);
   }
+});
+
+test('a Sync\'s answer never covers a standing Undo', async () => {
+  const { st, L } = await pulling();
+  await L.hold(DINNER);
+  L.tap('Archive');
+  await flush();
+  assert.match(L.toast(), /Undo/);
+  const undo = L.toast();
+  pullAt(st, L);
+  const got = toasts(L);
+  L.stream().say('sync', { account: 'personal', op: 'pull', changed: false });
+  L.stream().say('sync', { account: 'work', op: 'pull' });
+  await advance(st, 1500);
+  assert.deepEqual([L.motion(), got, L.toast()], ['fade', [], undo]);
 });
 
 test('a Sync refused, with no connection, held off or timed out ends the mark at its cycle\'s end, never saying nothing new', async () => {
@@ -8882,7 +8900,7 @@ test('a Sync refused, with no connection, held off or timed out ends the mark at
     const { st, L } = await emptied();
     st.hooks.post = (url) => (url === '/sync' ? a() : undefined);
     const t0 = pullAt(st, L);
-    const got = lines(L);
+    const got = toasts(L);
     await flush();
     assert.equal(L.motion(), 'big', name);
     await advance(st, t0 + 1499 - st.clock);
@@ -8890,20 +8908,20 @@ test('a Sync refused, with no connection, held off or timed out ends the mark at
     await advance(st, 1);
     assert.equal(L.motion(), 'done', name);
     await advance(st, 800);
-    assert.deepEqual([L.motion(), got.includes('No new mail')], [null, false], name);
+    assert.deepEqual([L.motion(), got.some((w) => /new|Updated/.test(w))], [null, false], name);
   }
   // No word of the sync's end in its 60 seconds.
   let { st, L } = await emptied();
-  let t0 = pullAt(st, L), got = lines(L);
+  let t0 = pullAt(st, L), got = toasts(L);
   await advance(st, 59999);
   assert.equal(L.motion(), 'big');
   await advance(st, t0 + 60000 - st.clock);
   assert.equal(L.motion(), 'done');
-  assert.equal(got.includes('No new mail'), false);
+  assert.equal(got.some((w) => /new|Updated/.test(w)), false);
   // The sync ended, and the check-in after it had no connection.
   ({ st, L } = await emptied());
   t0 = pullAt(st, L);
-  got = lines(L);
+  got = toasts(L);
   await flush();
   st.server = () => 'throw';
   L.stream().say('sync', { account: 'personal', op: 'pull' });
@@ -8911,13 +8929,13 @@ test('a Sync refused, with no connection, held off or timed out ends the mark at
   await advance(st, t0 + 1500 - st.clock);
   assert.equal(L.motion(), 'done');
   await advance(st, 3000);
-  assert.deepEqual([L.motion(), got.includes('No new mail')], [null, false]);
+  assert.deepEqual([L.motion(), got.some((w) => /new|Updated/.test(w))], [null, false]);
 });
 
 test('with no check-in after the sync, the mark waits four seconds for one, then ends with no word', async () => {
   const { st, L } = await pulling();
   const t0 = pullAt(st, L);
-  const got = lines(L);
+  const got = toasts(L);
   await flush();
   const held = deferred();
   st.server = (s, url) => (url === '/phone/checkin' ? held.promise : defaultServer(s, url));
@@ -8931,7 +8949,7 @@ test('with no check-in after the sync, the mark waits four seconds for one, then
   await advance(st, end - 1 - st.clock);
   assert.equal(L.motion(), 'loop');
   await advance(st, 1);
-  assert.deepEqual([L.motion(), got.includes('No new mail')], ['fade', false]);
+  assert.deepEqual([L.motion(), got.some((w) => /new|Updated/.test(w))], ['fade', false]);
 });
 
 test('under Reduce Motion the mark ends as soon as the answer is known, with no cycle to finish', async () => {
@@ -8942,7 +8960,7 @@ test('under Reduce Motion the mark ends as soon as the answer is known, with no 
   L.stream().say('sync', { account: 'work', op: 'pull' });
   await advance(st, 500);
   assert.ok(st.clock < t0 + 1500);
-  assert.deepEqual([L.motion(), said(L)], ['fade', 'No new mail']);
+  assert.deepEqual([L.motion(), said(L), L.toast()], ['fade', '', 'No new mail']);
 });
 
 test('the page leaving the front ends the mark\'s motion with no word, and a pull begins another', async () => {

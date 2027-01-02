@@ -60,7 +60,7 @@ func TestPhoneShell(t *testing.T) {
 	// data-phone on the root and the body, for the tokens, data-shell on
 	// the root, which touch.js waits on, and each static icon's name, which
 	// the list and the sheets clone them by; no other data-.
-	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "forward", "send", "undo"}
+	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "forward", "send", "undo", "tick", "alert", "pneu"}
 	if strings.Count(body, "data-") != 3+len(icons) || !strings.Contains(body, `<html lang="en" data-phone data-shell>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
 	}
@@ -548,8 +548,8 @@ func TestShellMarkTraced(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	// Two marks traced, two paths each, and the toast's ring.
-	if strings.Count(body, `pathLength="1"`) != 5 {
+	// Two marks traced, two paths each, and the toast's ring and tick.
+	if strings.Count(body, `pathLength="1"`) != 6 {
 		t.Errorf("the shell has %d paths of length 1", strings.Count(body, `pathLength="1"`))
 	}
 }

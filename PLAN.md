@@ -229,6 +229,22 @@
   goes, so the inbox is usable minutes in, and progress (phase, exact total
   after listing, "complete back to <date>") comes from lieer's own output —
   the resume file only records that a pull is unfinished.
+- **Undo for a send.** Ruled worth building (2027-01-01), not designed:
+  the look is chosen, the holding isn't. Send answers at once with a
+  toast whose ring runs down over 8s and folds to the ring alone, as an
+  action's does (docs/phone-native.md, "The toast folds"); Undo, or `z`,
+  brings the draft back as it was; when the time is up it goes, with the
+  arrow and tick `Sent` has now. A send today is handed to lieer at once
+  and never repeated, so the design has to settle: where a held message
+  waits (the server, on disk, since a window closes and a phone sleeps),
+  and what a restart, a stop or a dropped client link does to one; that
+  Undo and the send can't both win, with a late Undo told so; how a held
+  send sits in the send log beside reserved, sent and unknown, what
+  `/send/settle` and the duplicate check answer for it, and that its
+  draft and outbox files last until it goes; what the thread, the draft
+  and a second window show meanwhile, on the desk, the phone and a
+  client; and how a send that fails after the page has moved on is said
+  and its draft found again.
 - **Trackers.** Naming blocked pixels, cleaning links and the image proxy
   below are designed together in docs/trackers.md (2026-12-13), whose
   "Where it stands" says what is built.

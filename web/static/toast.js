@@ -96,7 +96,9 @@
   // rest being said only to a screen reader), ico (the set's name), undo
   // {label, key, run, until, total, hold}, which with until has the ring
   // and with hold folds; or busy, the share of the work done, 0 to 1, or
-  // -1 when there is nothing to count. up: a toast is showing already, so
+  // -1 when there is nothing to count; bare, the ring alone, no words. With
+  // the ico tick or alert the work is over and the ring is whole; from is
+  // the icon that leaves as the tick comes. up: a toast is showing already, so
   // this one takes its place without coming in again.
   function show(box, o, up) {
     var was = up && cur && cur.box === box ? cur : null;
@@ -106,12 +108,14 @@
     var words = split(o.text, o.short);
     var kids = [];
     var timed = !!(o.undo && o.undo.until);
-    var ring = timed || o.busy !== undefined ? part('undo') : null, ico = part(o.ico);
+    var shut = !timed && (o.ico === 'tick' || o.ico === 'alert'); // the work is over: the ring whole
+    var ring = timed || shut || o.busy !== undefined ? part('undo') : null, ico = part(o.ico), from = shut ? part(o.from) : null;
     if (ring || ico) {
       var tic = el('span', 'tic');
       tic.setAttribute('aria-hidden', 'true');
       if (ring) { tic.appendChild(ring); c.tail = ring.children[1]; c.ring = ring; }
       if (ico) tic.appendChild(ico);
+      if (from) { from.setAttribute('class', 'ico from'); tic.appendChild(from); }
       kids.push(tic);
     }
     c.msg = el('span', 'msg', words[0]);
@@ -125,6 +129,9 @@
       kids.push(c.btn);
     }
     box.removeAttribute('data-folded');
+    if (o.bare) box.setAttribute('data-bare', '');
+    else box.removeAttribute('data-bare');
+    c.bare = !!o.bare;
     box.replaceChildren.apply(box, kids);
     if (timed) {
       c.until = o.undo.until;
@@ -135,12 +142,22 @@
       if (ms === 0) fold(c, true);
       else if (ms < Infinity) c.timer = setTimeout(function () { fold(c, false); }, ms);
     } else if (o.busy !== undefined) fill(o.busy, true);
+    else if (shut) move(c.tail, [{ strokeDashoffset: 0.67 }, { strokeDashoffset: 0 }], { duration: 280, easing: 'ease-out' });
     if (c.folded) return;
-    if (was) {
+    if (was && was.bare && !c.bare) open(c);
+    else if (was) {
       move(box, [{ transform: 'none' }, { transform: 'scale(.975)', offset: 0.35 }, { transform: 'none' }], { duration: 150 });
       if (was.text !== o.text) move(c.msg, [{ transform: 'translateY(9px)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 160, easing: 'ease-out' });
     }
-    if (ico) act(ico, o.ico, was ? 0 : 70);
+    if (from) move(from, [{ transform: 'none', opacity: 1 }, { transform: 'translateY(-13px)', opacity: 0 }], { duration: 240, easing: 'cubic-bezier(.5,0,.8,.4)' });
+    if (ico) act(ico, o.ico, from ? 170 : was ? 0 : 70);
+  }
+
+  // open widens a bare ring to the toast that answers it.
+  function open(c) {
+    var w = c.box.getBoundingClientRect().width, o = { duration: 280, easing: EASE };
+    move(c.box, [{ width: '36px', borderRadius: '18px' }, { width: w + 'px' }], o);
+    move(c.msg, [{ whiteSpace: 'nowrap', overflow: 'hidden', opacity: 0 }, { opacity: 0, offset: 0.4 }, { whiteSpace: 'nowrap', overflow: 'hidden', opacity: 1 }], o);
   }
 
   // act plays what the icon is of: the box's lid shuts, the bin's falls,
@@ -151,6 +168,7 @@
     if (name === 'archive') move(p[0], [{ transform: 'translateY(-3px) rotate(-8deg)' }, { transform: 'translateY(.5px)', offset: 0.7 }, { transform: 'none' }], o);
     else if (name === 'trash') [p[0], p[1]].forEach(function (x) { move(x, [{ transform: 'rotate(34deg)' }, { transform: 'rotate(-5deg)', offset: 0.7 }, { transform: 'none' }], o); });
     else if (name === 'later') { o.duration = 460; move(p[1], [{ transform: 'rotate(-360deg)' }, { transform: 'none' }], o); }
+    else if (name === 'tick') { o.duration = 240; move(p[0], [{ strokeDasharray: '1 1', strokeDashoffset: 1 }, { strokeDasharray: '1 1', strokeDashoffset: 0 }], o); }
     else move(ico, [{ transform: 'scale(.5)', opacity: 0 }, { transform: 'scale(1.1)', opacity: 1, offset: 0.7 }, { transform: 'none' }], o);
   }
 

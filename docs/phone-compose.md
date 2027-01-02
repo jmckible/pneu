@@ -353,7 +353,7 @@ type tokens, fields at 16px or more so iOS doesn't zoom.
   keyboard's focus); there is no Cancel row. Leaving
   goes back the way the card came: `history.back()` when this entry's
   state says it came from a phone page, else the last list.
-- **Sending:** the title says Sending…, the fields are inert. Sent:
+- **Sending:** a toast says Sending…, the fields are inert. Sent:
   `location.replace` to a reply's thread, or the last list for a new
   message, with "Sent" as the toast (`pneu:flash`). Anything terminal
   and not sent: the card stays, with the words in an alert at its top.

@@ -305,10 +305,15 @@ them here if they're wrong.
   fresh, breathing (opacity and scale, 1.4s) while checking, and in
   `--accent-hot` for every problem below (a service worker, the link
   down, a failing account, stale) and for a client's version nudge. The
-  tube's foot is empty while healthy. When a sync `S` asked for
-  ends fresh, or sync recovers from a problem, it shows a small check
-  (the ring closes, the tick draws) and `Updated just now`, which fades
-  after about 10s. A problem's line stays in the foot (wrapping, three
+  tube's foot is empty while healthy. What came of a sync `S` asked for
+  is the toast's to say: a round ring turning about pneu's mark, no
+  words, until every account's sync has ended and the list shows what
+  came; then the ring closes on a tick and it opens out to `2 new`
+  (unread threads or messages the list didn't have), `Updated`
+  (something came that this list doesn't show, or a change that isn't
+  new mail) or `No new mail`, for 2.5s, or `work: sync failing` in red.
+  It never covers a standing Undo, a sweep or a failure. No other sync
+  says anything. A problem's line stays in the foot (wrapping, three
   lines at most), in
   `--accent-hot` (the nudge muted), until it's over. Clicking that text,
   or the mark while it is hot, opens the details; the `?` overlay leads
@@ -331,8 +336,8 @@ them here if they're wrong.
   (`+N` for more) in `--accent-hot` once an account has failed as many
   times as the bar widget calls sick (one); `Updated 14m ago` in
   `--accent-hot` when idle and older than three sync periods; otherwise
-  `Updated just now` / `Updated 3m ago` (said in the foot only in the
-  check's moment, and in the mark's label and the details). The age is the oldest
+  `Updated just now` / `Updated 3m ago` (said in the mark's
+  label and the details, never in the foot). The age is the oldest
   account's last successful sync: the view is only as fresh as its
   stalest account. On a client, whatever the line says gets a muted `·
   Update available` after it while the version nudge stands (this
@@ -1033,8 +1038,11 @@ More sheet starts with Reply, when the strip's is Reply All, and Forward. Only S
 Cancel leaves at once when the draft is empty or unchanged, else asks:
 Delete Draft or Save Draft. The card rises from the page that opened it
 and falls back onto where it leaves for, with no motion under Reduce
-Motion. A send says Sending… with the fields still; sent, the card goes
-to the reply's thread or the last list with "Sent". The send is a fetch
+Motion. While a send is out the fields are still and a toast says
+`Sending…`, its ring turning about Send's arrow, as the desk's does; sent, the
+arrow leaves, the ring closes on a tick, and the card goes
+to the reply's thread or the last list with "Sent" for 2.5s. A send that
+didn't go takes the toast away, and its words stay on the draft. The send is a fetch
 whose answer is one of the states above; the draft records it as
 pending before it goes, and a draft whose answer was lost (the app
 killed, the network gone) opens still, "Checking whether this was

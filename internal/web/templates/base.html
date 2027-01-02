@@ -42,7 +42,7 @@
 {{- if .Searching}}<span class="q active" data-station="q"><a href="/search?q={{.Query}}" aria-current="page" title="Search: {{.Query}}"><kbd>/</kbd><span class="qt">{{.Query}}</span></a><a class="x" href="/" title="Close search" aria-label="Close search">×</a><span class="cap" aria-hidden="true"></span></span>
 {{- else}}<span class="q ghost" data-station="q"><a href="/search" title="Search (/)"><kbd>/</kbd><span class="nm">search</span></a></span>{{end}}
 {{- range .MainLine}}{{template "station" .}}{{end}}</span><span class="drop" aria-hidden="true"></span><span class="bins">{{range .Bins}}{{template "station" .}}{{end}}</span></div>
-<div class="foot"><button id="sync" type="button" title="Sync details" aria-haspopup="dialog" hidden{{if .SyncEvery}} data-every="{{.SyncEvery}}"{{end}}><span class="sico" aria-hidden="true"><svg viewBox="0 0 14 14"><circle cx="7" cy="7" r="5.5" pathLength="1"/><path d="M4.6 7.2 6.3 8.8 9.5 5.4" pathLength="1"/></svg></span><span class="text"></span><span class="nudge"></span></button></div>
+<div class="foot"><button id="sync" type="button" title="Sync details" aria-haspopup="dialog" hidden{{if .SyncEvery}} data-every="{{.SyncEvery}}"{{end}}><span class="text"></span><span class="nudge"></span></button></div>
 <span id="sync-live" class="sr-only" role="status" aria-live="polite"></span>
 </nav>
 <div id="panes">{{block "content" .}}{{end}}</div>{{if and .Phone .View}}</div>{{end}}
@@ -106,10 +106,13 @@
 {{define "phone-icon-set"}}
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
 {{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
-{{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "forward"}}{{template "phone-ico" "send"}}{{template "undo-ring"}}{{end}}
+{{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "forward"}}{{template "phone-ico" "send"}}{{template "undo-ring"}}{{template "toast-marks"}}{{end}}
 {{/* The toast's ring (toast.js), which is its undo icon: an arrow round
    counterclockwise, its track, its tail (shortened as the time to undo
    runs out) and its head, in that order, each path known by its place. */}}
+{{/* What else a toast's ring holds (toast.js): done, gone wrong, and pneu
+     checking for mail. */}}
+{{define "toast-marks"}}<svg class="ico" data-ico="tick" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path pathLength="1" d="M2.5 7.5 5.5 10.5 11.5 4"/></g></svg><svg class="ico" data-ico="alert" aria-hidden="true" viewBox="0 0 14 14"><g fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M7 1.5V8.500M7 12V12.100"/></g></svg><svg class="ico" data-ico="pneu" aria-hidden="true" viewBox="0 0 15 15">{{template "mark"}}</svg>{{end}}
 {{define "undo-ring"}}<svg class="ring" data-ico="undo" aria-hidden="true" viewBox="0 0 26 26"><path class="track" d="M5.34 6.57A10 10 0 1 0 15.59 3.34"/><path class="tail" pathLength="1" d="M5.34 6.57A10 10 0 1 0 15.59 3.34"/><path class="head" d="M18.1 7.2 15.59 3.34 19.7 1.25"/></svg>{{end}}
 {{/* The floating controls of every list, the online pages' and the
    shell's: the capsule at the bottom left, search, and compose at the

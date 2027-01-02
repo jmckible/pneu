@@ -1659,6 +1659,7 @@
       if (before && moving()) mo.arrive(L.items, mo.freshRows(before, L.shown.keys), L.sel, L.cursor);
       // Rendered before a change this window has since heard of: again.
       if (tri.behind(L.label, L.need)) reloadWhenQuiet();
+      else answerTend();
     }).catch(function (err) {
       if (seq === listSeq) fail('Loading the list', err);
     });
@@ -2269,14 +2270,15 @@
   // carryFlash hands a visible status line to the page about to load; the
   // phone's undo goes with it, for the time it has left.
   function carryFlash() {
-    if (!statusEl || !statusEl.classList.contains('show')) return;
+    if (!statusEl || !statusEl.classList.contains('show') || (statusMore && statusMore.busy !== undefined)) return;
     flashLater(statusText, statusAt, statusKind, statusUndo, statusMore);
   }
 
   // flash shows text on the status line for its kind's time, or ms. more
   // is how the toast is drawn (toast.js show): short, the words of text it
   // draws; ico; hold, how long until it folds into its Undo, never with
-  // none; busy, which stays until something else is said.
+  // none; busy, which stays until something else is said; bare, the ring
+  // alone; from. A failure's ico is the alert.
   function flash(text, kind, action, ms, more) {
     // Link hints own the line while up; anything else that writes it ends
     // them first, so Enter is never armed for a destination not shown.
@@ -2285,7 +2287,7 @@
     statusUndo = null;
     statusText = text;
     statusMore = more || null;
-    more = more || {};
+    more = more || (kind === 'error' ? { ico: 'alert' } : {});
     if (!statusEl) {
       statusEl = document.createElement('div');
       statusEl.id = 'status';
@@ -2295,7 +2297,7 @@
     }
     var up = statusEl.classList.contains('show') && !statusEl.classList.contains('hint');
     var total = phone ? PHONE_UNDO_MS : DESK_UNDO_MS;
-    ms = ms > 0 ? ms : kind === 'error' ? 6000 : action ? total : 4000;
+    ms = ms > 0 ? ms : kind === 'error' ? 6000 : action ? total : more.ico === 'tick' ? 2500 : 4000;
     var btn = null;
     if (action && action.label) {
       btn = { label: action.label, key: action.key, run: function () { statusEl.className = ''; action.run(); } };
@@ -2306,7 +2308,7 @@
         btn.hold = kind ? 0 : more.hold;
       }
     }
-    toast.show(statusEl, { text: text, short: more.short, ico: more.ico, undo: btn, busy: more.busy }, up);
+    toast.show(statusEl, { text: text, short: more.short, ico: more.ico, undo: btn, busy: more.busy, bare: more.bare, from: more.from }, up);
     statusEl.className = 'show' + (kind ? ' ' + kind : '');
     statusAt = Date.now();
     statusKind = kind;
@@ -2320,7 +2322,8 @@
     statusUndo = null;
   }
 
-  Pneu.flash = flash; // compose.js: "Draft restored"
+  Pneu.flash = flash; // compose.js: "Draft restored", Sending…
+  Pneu.hideFlash = hideFlash; // compose.js: a send that is out no more
 
   // statusNode shows node on the status line until statusNode(null): link
   // hints (actions.js) put their prompt and the selected destination here,
@@ -2437,7 +2440,7 @@
   function flashLater(text, at, kind, undo, more) {
     var v = { text: text, at: at || Date.now(), kind: kind };
     if (undo) v.undo = { id: undo.id, until: undo.until };
-    if (more) { v.short = more.short; v.ico = more.ico; v.hold = more.hold; }
+    if (more) { v.short = more.short; v.ico = more.ico; v.hold = more.hold; v.from = more.from; }
     var json = JSON.stringify(v);
     return storage(function (s) { s.setItem(FLASH_KEY, json); return s.getItem(FLASH_KEY) === json; }) === true;
   }
@@ -2446,7 +2449,7 @@
     var v = storage(function (s) { var x = s.getItem(FLASH_KEY); s.removeItem(FLASH_KEY); return x; });
     try { v = JSON.parse(v); } catch (e) { return; }
     if (!v || typeof v.text !== 'string') return;
-    var more = { short: typeof v.short === 'string' ? v.short : '', ico: typeof v.ico === 'string' ? v.ico : '', hold: v.hold > 0 ? v.hold : 0 };
+    var more = { short: typeof v.short === 'string' ? v.short : '', ico: typeof v.ico === 'string' ? v.ico : '', hold: v.hold > 0 ? v.hold : 0, from: typeof v.from === 'string' ? v.from : '' };
     var u = v.undo, left = 0;
     if (u && typeof u.id === 'string' && /^[0-9a-f]{1,64}$/.test(u.id) && typeof u.until === 'number') left = u.until - Date.now();
     if (left > 0) {
@@ -2787,7 +2790,7 @@
   // (flash).
   function sweepSaid(text, kind, id) {
     var ms = id ? (phone ? PHONE_UNDO_MS : DESK_UNDO_MS) : kind === 'error' ? 6000 : 4000;
-    flash(text, kind, id ? undoAction(id) : null, ms, { ico: kind ? '' : sweepIco, hold: toast.READ_MS });
+    flash(text, kind, id ? undoAction(id) : null, ms, { ico: kind ? 'alert' : sweepIco, hold: toast.READ_MS });
     undoShown = id;
   }
 
@@ -3811,18 +3814,21 @@
     location.assign(VIEWS[e.key]);
   }
 
-  // R: POST /sync queues a sync on every account; the status line says
-  // Checking… from the keypress until those syncs end, and the SSE `sync`
+  // S: POST /sync queues a sync on every account; the mark breathes from
+  // the keypress until those syncs end, a toast says what came of them
+  // (answer, below), and the SSE `view`
   // event re-renders the list if the pull brought anything.
   function syncNow() {
+    answerAsk();
     postSync(true).then(function (data) {
       // The phone's answer names what was queued (sync.go): an account
       // the server held off gets no Checking…, and with none queued the
       // line says when it may.
       if (!phone || !data || !Array.isArray(data.queued)) return;
       lineAskedOnly(data.queued);
+      answerLost();
       if (!data.queued.length) flash(tri.spacedLine(data.wait));
-    }).catch(function (err) { fail('Sync', err); });
+    }).catch(function (err) { answerDrop(); fail('Sync', err); });
   }
 
   // postSync asks for a sync; shown (R) puts Checking… on the line until
@@ -4436,6 +4442,7 @@
       if (primary === 'list') {
         carryFlash();
         if (mo && L.shown) mo.stash(L.shown.url, L.shown.keys); // the reload tells new mail by it
+        answerStash();
         location.reload();
       } else refreshList(); // a sectioned Inbox's change it held off
       return;
@@ -4613,6 +4620,7 @@
     accounts[a.name] = a;
     renderAccounts();
     lineNews(a);
+    answerNews(a);
     // New mail lands newest first while a pull downloads: show it now and
     // then, never on the document's first hello (tri.pullRefresh).
     var d = tri.pullRefresh(a, !!first, Date.now(), pullRefreshAt);
@@ -4645,8 +4653,8 @@
   // strip's. Client mode adds link-down and update states here
   // (docs/client.md). The mark shows it (breathing while checking, hot on
   // a problem); the foot of the tube (#sync) says it only when it
-  // matters: a problem, persistently, or a check and "Updated just now"
-  // for a while after a sync R asked for ends or sync recovers. A click
+  // matters: a problem, for as long as it lasts. What came of a sync S
+  // asked for is a toast's (answer, below). A click
   // on either when hot, or ?, shows the details. With the tube folded the
   // foot is hidden and the mark's colour says it alone.
 
@@ -4663,8 +4671,6 @@
   var AGE_TICK = 30000;
   // How long the check and "Updated just now" stay after a sync, and the
   // fade that ends them (app.css #sync).
-  var DONE_SHOWN = 10000;
-  var DONE_FADE = 600;
   // The states that are a problem: the mark turns hot, the foot says so
   // until it's over, and a click on the mark opens the details.
   var PROBLEM = { stale: true, error: true, link: true, worker: true };
@@ -4681,9 +4687,7 @@
   var asked = Object.create(null);     // account -> 'sent' (R, no news yet) or 'busy' (R's sync seen queued or running)
   var askTimer = 0;
   var ageTimer = 0;
-  var lineWas = null;  // the state the last render showed (null: none yet)
   var markHot = false; // a problem or a version nudge: the mark opens the details
-  var doneTimers = []; // the check's fade and removal
   var lineSaid = null; // the last state announced (#sync-live)
   var syncInfo = null; // dialog#syncinfo, once opened
   var workers = null;  // service workers found on this origin: {removed, failed}
@@ -4795,41 +4799,19 @@
       markEl.classList.toggle('hot', markHot);
       markEl.setAttribute('aria-label', 'pneu' + (st.text ? ' · ' + st.text : '') + (nudge ? ' · ' + nudge : '') + (markHot ? ' · sync details' : ''));
     }
-    // The foot: a problem (or the nudge) stays; a sync R asked for
-    // that ended, or a recovery, shows the check for a while; else empty.
-    if (markHot) { lineDone(false); lineEl.hidden = false; }
-    else if (st.state === 'fresh' && lineWas !== null && lineWas !== 'fresh' && lineWas !== '') lineDone(true);
-    else if (st.state !== 'fresh' || !doneTimers.length) { lineDone(false); lineEl.hidden = true; }
+    // The foot: a problem (or the nudge) stays; else it is empty.
+    lineEl.hidden = !markHot;
     // The age ticks over only while it can matter: fresh turns stale.
     clearTimeout(ageTimer);
     ageTimer = st.state === 'fresh' || st.state === 'stale' ? setTimeout(renderLine, AGE_TICK) : 0;
     // Announce a change of state, not the age ticking over.
     var said = st.state + (st.state === 'error' || st.state === 'link' || st.state === 'worker' ? st.text : '');
-    if (lineLive && lineSaid !== null && said !== lineSaid) lineLive.textContent = st.text;
+    // A sync asked for is answered by its toast, which says it too.
+    if (lineLive && lineSaid !== null && said !== lineSaid && !(answer && st.state !== 'checking')) lineLive.textContent = st.text;
     lineSaid = said;
-    lineWas = st.state;
     if (syncInfo && syncInfo.open) syncInfo.replaceChildren(syncDetails());
     var inHelp = help && help.open && help.querySelector('.syncinfo');
     if (inHelp) inHelp.replaceWith(syncDetails());
-  }
-
-  // lineDone shows the check (on) and fades it after DONE_SHOWN, or takes
-  // it away now (off). The ring closes, then the tick draws (app.css).
-  function lineDone(on) {
-    doneTimers.forEach(clearTimeout);
-    doneTimers = [];
-    lineEl.classList.remove('done', 'drawn', 'gone');
-    if (!on) return;
-    lineEl.hidden = false;
-    lineEl.classList.add('done');
-    if (!still()) void lineEl.offsetWidth; // the undrawn ring first, so it closes
-    lineEl.classList.add('drawn');
-    doneTimers.push(setTimeout(function () { lineEl.classList.add('gone'); }, DONE_SHOWN));
-    doneTimers.push(setTimeout(function () {
-      doneTimers = [];
-      lineEl.classList.remove('done', 'drawn', 'gone');
-      if (!markHot) lineEl.hidden = true;
-    }, DONE_SHOWN + (still() ? 0 : DONE_FADE)));
   }
 
   // lineAsk: R asked every account for a sync; Checking… until each one's
@@ -4855,6 +4837,7 @@
     clearTimeout(askTimer);
     Object.keys(asked).forEach(function (n) { if (asked[n] === 'sent') delete asked[n]; });
     renderLine();
+    answerLost();
   }
 
   // lineNews takes an account's new view (SSE `account`) or a sync's start
@@ -4881,6 +4864,125 @@
     a.running = running;
     if (running) a.queued = false;
     lineNews(a);
+  }
+
+  // ---- what came of a sync that was asked for ------------------------------
+  // answer is the sync S or a pull asked for, from the asking until a toast
+  // says what came of it, or null: left, the accounts whose sync hasn't
+  // ended; names, all it was asked of; heard, those whose `sync` was heard;
+  // changed, one of them pulled something; url and rows, the list as it
+  // was (newMail); over, every one has ended, and only the list is waited
+  // for. On the desk a ring turns meanwhile; on the phone the pull's mark
+  // is that. The server sends `sync`, then `view` if anything changed, then
+  // `account`: an account has ended with its `account`, when the list is
+  // already known to be behind.
+  var ANSWER_KEY = 'pneu:sync-answer';
+  var ANSWER_LONGEST = 60000, ANSWER_LIST = 15000;
+  var answer = null, answerTimer = 0;
+
+  function rowsNow() {
+    return L.items.map(function (r) {
+      return { key: rowId(r.dataset.account, r.dataset.thread), unread: r.classList.contains('unread'),
+        ids: ((r.dataset.msgids || '') + ' ' + (r.dataset.threadIds || '')).split(' ').filter(Boolean) };
+    });
+  }
+
+  // toasted is what the toast shows now: a standing Undo and a sweep are
+  // never said over, and a failure only by what the hand asks for next.
+  function toasted() {
+    if (sweeping) return 'sweep';
+    if (!statusEl || !statusEl.classList.contains('show')) return '';
+    if (statusUndo) return 'undo';
+    return statusKind === 'error' ? 'error' : statusMore && statusMore.bare ? 'ring' : 'words';
+  }
+  function answerRing() {
+    var t = toasted();
+    if (!phone && t !== 'undo' && t !== 'sweep') flash('', '', null, 0, { ico: 'pneu', busy: -1, bare: true });
+  }
+
+  function answerAsk() {
+    var names = readyAccounts().map(function (a) { return a.name; });
+    if (!names.length) return;
+    // Asked again while the last is out: its list as it was then stands.
+    if (!answer) answer = { left: [], names: [], heard: [], changed: false, url: L.root ? L.url : '', rows: L.root ? rowsNow() : [], over: false };
+    answer.left = names;
+    answer.names = names;
+    answer.heard = [];
+    answer.over = false;
+    clearTimeout(answerTimer);
+    answerTimer = setTimeout(answerDrop, ANSWER_LONGEST);
+    answerRing();
+  }
+
+  function answerDrop() {
+    clearTimeout(answerTimer);
+    answer = null;
+    if (toasted() === 'ring') hideFlash();
+  }
+
+  function answerHeard(d) {
+    if (!answer || answer.left.indexOf(d.account) < 0) return;
+    answer.heard.push(d.account);
+    if (d.changed) answer.changed = true;
+  }
+
+  // answerNews: an account's view says its sync has ended. One whose
+  // `sync` was missed (the stream was down) may have pulled anything.
+  function answerNews(a) {
+    if (!answer || answer.left.indexOf(a.name) < 0 || busy(a) || asked[a.name]) return;
+    if (answer.heard.indexOf(a.name) < 0) answer.changed = true;
+    answer.left = answer.left.filter(function (n) { return n !== a.name; });
+    answerOver();
+  }
+
+  // answerLost lets go of the accounts with no sync to wait for: held off
+  // by the server, or never heard from. With nothing else, nothing is said.
+  function answerLost() {
+    if (!answer || answer.over) return;
+    answer.names = answer.names.filter(function (n) { return answer.left.indexOf(n) < 0 || asked[n] || answer.heard.indexOf(n) >= 0; });
+    answer.left = answer.left.filter(function (n) { return answer.names.indexOf(n) >= 0; });
+    if (!answer.names.length) answerDrop();
+    else answerOver();
+  }
+
+  function answerOver() {
+    if (!answer || answer.left.length || answer.over) return;
+    answer.over = true;
+    clearTimeout(answerTimer);
+    answerTimer = setTimeout(function () { answerTend(true); }, ANSWER_LIST);
+    answerTend();
+  }
+
+  // answerTend says it, once the list is as the sync left it (now: as it
+  // stands).
+  function answerTend(now) {
+    if (!answer || !answer.over) return;
+    var sick = answer.names.filter(function (n) { return accounts[n] && (accounts[n].failures || 0) >= SICK_FAILURES; });
+    if (!now && !sick.length && answer.changed && L.root && tri.behind(L.label, L.need)) return;
+    var same = L.root && L.url === answer.url;
+    var w = tri.syncWords({ sick: sick, changed: answer.changed,
+      fresh: answer.changed && same ? tri.newMail(answer.rows, rowsNow(), !!L.root.querySelector(':scope > .pager a[rel=next]')) : 0 });
+    var t = toasted();
+    clearTimeout(answerTimer);
+    answer = null;
+    if (t !== 'undo' && t !== 'sweep' && t !== 'error') flash(w.text, w.kind, null, 0, w.kind ? null : { ico: 'tick' });
+  }
+
+  // A list on its own page shows what came by loading again: the answer
+  // goes with it, for the page that loads to give.
+  function answerStash() {
+    if (!answer) return;
+    var json = JSON.stringify({ at: Date.now(), answer: answer });
+    storage(function (s) { s.setItem(ANSWER_KEY, json); });
+  }
+  function answerUnstash() {
+    var v = storage(function (s) { var x = s.getItem(ANSWER_KEY); s.removeItem(ANSWER_KEY); return x; });
+    try { v = JSON.parse(v); } catch (e) { return; }
+    if (answer || !v || !v.answer || !Array.isArray(v.answer.rows) || !(Date.now() - v.at < ANSWER_LIST)) return;
+    answer = v.answer;
+    answerTimer = setTimeout(answer.over ? function () { answerTend(true); } : answerDrop, answer.over ? ANSWER_LIST : ANSWER_LONGEST);
+    if (answer.over) ready.then(function () { answerTend(); });
+    else answerRing();
   }
 
   function clock(t) {
@@ -5041,7 +5143,9 @@
     es.addEventListener('sync', function (e) {
       var d = null;
       try { d = JSON.parse(e.data); } catch (err) { return; }
-      if (d && d.op !== 'push') syncEvent(d.account, false);
+      if (!d || d.op === 'push') return;
+      answerHeard(d);
+      syncEvent(d.account, false);
     });
     // The status: the Later station shows every thread it holds.
     es.addEventListener('status', function (e) {
@@ -5547,6 +5651,7 @@
     // Reloaded for new mail (narrow; reloadWhenQuiet): it opens in.
     var stashed = mo && mo.unstash(L.url);
     if (stashed && moving()) mo.arrive(L.items, mo.freshRows(stashed, L.shown.keys), L.sel, L.cursor);
+    answerUnstash();
   }
   if (T.root) {
     if (tube) tube.placeThread(); // as pagereveal did, where it didn't run

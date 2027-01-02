@@ -438,6 +438,37 @@
     return { epoch: epoch, gen: g };
   }
 
+  // newMail counts the rows of now that new mail is in, before being the
+  // same list's as a sync was asked for, each {key, ids, unread}: an
+  // unread thread it didn't have, or an unread one with a message it
+  // didn't have. full: the list goes on past its page, so threads it
+  // didn't have under the last of those it did may only have moved up.
+  function newMail(before, now, full) {
+    var had = Object.create(null), last = -1, n = 0;
+    before.forEach(function (r) {
+      var ids = had[r.key] = Object.create(null);
+      r.ids.forEach(function (id) { ids[id] = true; });
+    });
+    now.forEach(function (r, i) { if (had[r.key]) last = i; });
+    now.forEach(function (r, i) {
+      if (!r.unread) return;
+      var was = had[r.key];
+      if (was ? r.ids.some(function (id) { return !was[id]; }) : !full || i < last) n++;
+    });
+    return n;
+  }
+
+  // syncWords is the toast that answers a sync that was asked for: sick,
+  // the accounts it failed on; changed, a pull brought something; fresh,
+  // the new mail seen in the list (newMail). Something may have come that
+  // this list doesn't show (to Later, a label): that is Updated, and No
+  // new mail is said only of pulls that brought nothing at all.
+  function syncWords(o) {
+    var sick = o.sick || [];
+    if (sick.length) return { text: sick[0] + ': sync failing' + (sick.length > 1 ? ' +' + (sick.length - 1) : ''), kind: 'error' };
+    return { text: o.fresh > 0 ? o.fresh + ' new' : o.changed ? 'Updated' : 'No new mail', kind: '' };
+  }
+
   // behind says a pane showing label must be fetched again to be at least
   // need (a hello, or an event that touched it). need is always of the
   // current epoch, so a label of another epoch is behind it.
@@ -859,7 +890,7 @@
     viewDecision: viewDecision, undoConflicts: undoConflicts, threadPatch: threadPatch,
     putBack: putBack, stationsMoved: stationsMoved, section: section, homeBefore: homeBefore, spanEnds: spanEnds,
     sweeps: sweeps, sweepAction: sweepAction, sweepWords: sweepWords, sweepButton: sweepButton, sweepPlan: sweepPlan, sweepLine: sweepLine, sweepUndoLine: sweepUndoLine, sweepParts: sweepParts,
-    sweepDrop: sweepDrop, writeOutcome: writeOutcome,
+    sweepDrop: sweepDrop, writeOutcome: writeOutcome, newMail: newMail, syncWords: syncWords,
   };
   if (typeof module === 'object' && module.exports) module.exports = T;
   else (root.Pneu = root.Pneu || {}).triage = T;

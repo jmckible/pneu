@@ -152,7 +152,8 @@ The owner, 2026-12-20:
   mark traces its walls from the stem's foot as the page is pulled and
   pops where the pull is a Sync; while the sync is out it retraces
   (erasing from the foot, then drawing again), ending only where it is
-  whole; new mail pops it once, nothing new has the line say so once.
+  whole; new mail pops it once, and a toast says what came (`2 new`,
+  `No new mail`; "The toast folds").
   On an empty inbox the big mark is the indicator and moves with the
   page, which he had found weird when only the heading dragged. Built in
   docs/phone-local.md "As built: 3c".
@@ -1070,4 +1071,10 @@ left. The same on the desk, with `z` in the ring.
   only one, then says its split for 4s and folds. Partly failed, it stays
   open.
 - **The subject** is in the toast for a screen reader alone (`sr-only`).
-- Sending and sync keep their own notices, by choice.
+- **Sending and sync** use the same ring (ruled 2027-01-01). Out, it
+  turns: about Send's arrow with `Sending…`, or, on the desk, about
+  pneu's mark alone; the phone's pull keeps the mark as its only motion,
+  and its toast is only the answer. Done, it closes on a tick: `Sent`,
+  `2 new`, `Updated`, `No new mail`, for 2.5s. Nothing there to press, so
+  nothing folds. A failure has the alert in its ring and keeps its
+  words. Undo for a send is PLAN.md, Later.
