@@ -1918,6 +1918,8 @@
       if (card || e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return;
       if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (modal()) return;
+      // Esc in the thread beside the draft goes back to the draft (app.js).
+      if (Pneu.beside && Pneu.beside.reading()) return;
       // The target, not activeElement: app.js has already blurred the field.
       var t = e.target;
       if (t && t.nodeType === 1 && t.closest('input, textarea, select')) return;
@@ -2033,7 +2035,7 @@
     function toBody(at) {
       bodyEl.setSelectionRange(at, at);
       var f = document.activeElement;
-      if (!f || !f.matches('input, select')) bodyEl.focus({ preventScroll: true });
+      if (!f || !f.matches('input, select, main.thread, main.thread *')) bodyEl.focus({ preventScroll: true });
     }
 
     // ---- the quote of an original shown as HTML ----
@@ -2181,7 +2183,7 @@
       document.addEventListener('dragenter', dragOver);
       document.addEventListener('dragover', dragOver);
       document.addEventListener('dragleave', function (e) { if (!e.relatedTarget) showDrop(''); });
-      document.addEventListener('drop', function (e) {
+      var drop = function (e) {
         showDrop('');
         if (!carriesFiles(e)) return;
         e.preventDefault();
@@ -2196,7 +2198,11 @@
         // The phone attaches every file, an image too: no [image: …] line.
         if (e.target === bodyEl && !card) takeIn(list);
         else list.forEach(attach);
-      });
+      };
+      document.addEventListener('drop', drop);
+      // A mail frame beside the draft has a document of its own, which
+      // would leave a drop to the browser: app.js hands its drags here.
+      Pneu.compose.drag = { over: dragOver, drop: drop };
       bodyEl.addEventListener('paste', function (e) {
         var c = e.clipboardData;
         if (!c || !c.files.length || Array.prototype.indexOf.call(c.types, 'text/plain') >= 0) return;

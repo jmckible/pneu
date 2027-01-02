@@ -1035,11 +1035,35 @@ body:not(.split) main.thread[data-changed] > h1::before { float: right; margin-l
 /* Cursor moves land below the thread's sticky title. */
 body.split article.message { scroll-margin-top: calc(var(--title-h, 33px) + 6px); }
 
+/* A reply (compose.html data-beside, app.js "the thread beside a reply"):
+   the draft in the list's place, the thread where it stood. The draft is
+   84ch, a quoted line of 78 and the field around it, while that leaves the
+   thread 72ch; the list's own width otherwise. */
+body.split #panes:has(> main.compose) { grid-template-columns: minmax(0, 1fr); }
+body.split #panes:has(> main.compose[data-beside]) { grid-template-columns: min(100ch, max(64ch, 40%, min(84ch, 100% - 72ch))) minmax(48ch, 1fr); }
+body.split #panes > main.compose { display: flex; flex-direction: column; grid-column: 1; max-width: none; padding: 8px 2ch 12px; }
+body.split #panes > main.compose[data-beside] { border-right: 1px solid var(--border); }
+body.split main.compose form { flex: 1; min-height: 0; width: 100%; max-width: var(--col); }
+body.split main.compose textarea { flex: 1; height: auto; min-height: 12em; resize: none; }
+/* Stacked: half the window each, the draft's column over the thread's. */
+body.split.stack #panes:has(> main.compose[data-beside]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+body.split.stack #panes > main.compose[data-beside] { border-right: 0; border-bottom: 1px solid var(--border); }
+body.split.stack main.compose form { margin-left: max(0px, (100% - var(--tube-at) - var(--col)) / 2); }
+main.compose ~ main.thread > h1 > .here { display: inline; }
+body:not(.split) main.compose ~ main.thread > h1 > .here { display: inline; float: right; margin-left: 2ch; line-height: 22px; }
+body.split #panes[data-focus=compose] article.message.selected { border-left-color: var(--border); }
+#panes[data-focus=compose] article.message.answering { border-left-color: color-mix(in oklab, var(--accent) 55%, var(--bg)); }
+body.split #panes[data-focus=compose] article.message.answering { border-left-color: color-mix(in oklab, var(--accent) 55%, var(--bg)); }
+/* A file held over the page: a mail frame would take the drop. */
+main.compose:has(form[data-drop]) ~ main.thread iframe { pointer-events: none; }
+
 /* Maximized (+): the narrow layout for the active pane, marked in the footer. */
 body.maxed #keybar::after { content: "⤢ max"; flex: none; color: var(--accent); }
 
 /* Narrow again: only the pane the URL names. */
 body:not(.split) #panes[data-primary=thread] > main.list,
+body:not(.split) #panes[data-primary=thread] > main.compose,
+body:not(.split) #panes[data-primary=compose] > main.thread,
 body:not(.split) #panes[data-primary=list] > main.thread { display: none; }
 
 /* ---- triage ------------------------------------------------------------ */
@@ -1092,6 +1116,7 @@ body.split #keybar { position: static; grid-row: 3; grid-column: 1 / -1; }
 }
 body[data-keys=list] #keybar .keys[data-for=list],
 body[data-keys=thread] #keybar .keys[data-for=thread],
+body[data-keys=beside] #keybar .keys[data-for=beside],
 body[data-keys=compose] #keybar .keys[data-for=compose] { display: block; }
 /* A hint: the key in the accent, leaning toward fg, the label muted. A
    hint whose key has been used enough (app.js learnHint) steps aside;

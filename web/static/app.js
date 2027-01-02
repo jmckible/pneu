@@ -80,7 +80,14 @@
   // on the open thread succeeded at (wroteOpen).
   var L = { root: document.querySelector('main.list'), items: [], sel: -1, url: location.pathname + location.search, title: document.title, label: null, need: null, render: 0 };
   var T = { root: document.querySelector('main.thread'), items: [], sel: -1, url: null, pending: null, abort: null, label: null, need: null, wrote: null };
-  var primary = T.root ? 'thread' : L.root ? 'list' : null;
+  // B, a reply's page on the desk: the draft's main (compose.js's) takes
+  // the list's place, and the thread it answers loads beside it ("the
+  // thread beside a reply", below). null on every other page.
+  var B = (function () {
+    var root = phone ? null : document.querySelector('main.compose[data-beside]');
+    return root && { root: root, url: root.dataset.beside, loading: false, held: null, y: {}, stop: null };
+  })();
+  var primary = T.root ? 'thread' : L.root ? 'list' : B ? 'compose' : null;
   var focus = primary;
   var split = false;
 
@@ -155,6 +162,7 @@
   function syncHere() {
     var h1 = T.root && T.root.querySelector(':scope > h1'), here = h1 && h1.querySelector(':scope > .here');
     if (!here) return;
+    if (B) { syncAnswered(here); return; }
     var a = null;
     if (split) {
       var edge = h1.getBoundingClientRect().bottom;
@@ -222,18 +230,18 @@
     // Keys typed into a mail frame go to the frame's document; take focus
     // back so the list's keys come from this one.
     var a = document.activeElement;
-    if (kind === 'list' && a && a.tagName === 'IFRAME') { a.blur(); window.focus(); }
+    if (kind !== 'thread' && a && a.tagName === 'IFRAME') { a.blur(); window.focus(); }
     // The thread pane holds DOM focus while it has the keys, so Space,
     // arrows and PageDown scroll it natively.
     // (Not when focus is already inside it, e.g. on a link in a mail frame.)
     if (kind === 'thread' && T.root && !T.root.contains(document.activeElement)) T.root.focus({ preventScroll: true });
-    if (kind === 'list' && T.root && document.activeElement === T.root) T.root.blur();
+    if (kind !== 'thread' && T.root && document.activeElement === T.root) T.root.blur();
     syncKeys();
   }
 
   // syncKeys shows the footer's key list for the pane that has the keys.
   function syncKeys() {
-    var k = activeKind() || (document.querySelector('main.compose') ? 'compose' : '');
+    var k = reading() ? 'beside' : activeKind() || (document.querySelector('main.compose') ? 'compose' : '');
     if (k) body.dataset.keys = k;
     else delete body.dataset.keys;
   }
@@ -252,9 +260,11 @@
   }
 
   // activeKind is the pane the keys drive: the focused one when split, else
-  // the one the URL names.
+  // the one the URL names. null while a reply's draft has the keys: its
+  // fields own them, as on any compose page.
   function activeKind() {
     var k = split ? focus : primary;
+    if (k === 'compose') return null;
     if (k === 'list' && !L.root) k = T.root ? 'thread' : null;
     if (k === 'thread' && !T.root) k = L.root ? 'list' : null;
     return k;
@@ -946,6 +956,7 @@
         if (doc) doc.addEventListener('toggle', function (e) {
           if (e.target.classList && e.target.classList.contains('pneu-qfold')) mail.quotesOpen = e.target.open;
         }, true);
+        if (doc && B) besideDrags(doc);
         if (!mail.declared) guessLink(article, mail);
       };
       mail.frame.addEventListener('load', mail.onLoad);
@@ -1020,8 +1031,7 @@
       X: !!(a && a.hasAttribute('data-unsub')),
     };
     Object.keys(show).forEach(function (k) {
-      var el = bar.querySelector('[data-for="thread"] [data-ctx="' + k + '"]');
-      if (el) el.hidden = !show[k];
+      Array.prototype.forEach.call(bar.querySelectorAll('[data-for="thread"] [data-ctx="' + k + '"], [data-for="beside"] [data-ctx="' + k + '"]'), function (el) { el.hidden = !show[k]; });
     });
     var lm = bar.querySelector('[data-for="list"] [data-ctx="m"]'), tm = bar.querySelector('[data-for="thread"] [data-ctx="m"]');
     if (lm) lm.hidden = !(row && row.dataset.attn);
@@ -1729,12 +1739,14 @@
         showSeq++; // an in-flight open must not land on the narrow page
         T.pending = null;
         leaving = false;
+        if (B) setPrimary(focus); // the side that had the keys is the one that shows
         syncKeys();
         return;
       }
       if (was) return;
       openEvents();
       setFocus(primary);
+      if (B) { loadBeside(); return; }
       // A thread going wide (or loaded wide) gets its list beside it.
       if (primary === 'thread') loadList(threadWant());
     }
@@ -1771,7 +1783,166 @@
     var m = e.target.closest('main');
     if (m && m === L.root) setFocus('list');
     else if (m && m === T.root) setFocus('thread');
+    else if (m && B && m === B.root) setFocus('compose');
   });
+
+  // ---- the thread beside a reply (SPEC.md "Compose page") ------------------
+  // /reply is a page of its own, so the draft, Back and the send are
+  // compose.js's as on any compose page. Here: the thread it answers,
+  // fetched into the thread pane to be read, never written (keys.beside).
+  // Split, it stands where it stood when r was pressed and the draft takes
+  // the list's column; narrow, the page shows one of the two and Ctrl+.
+  // swaps them, the thread loading the first time.
+
+  // reading: the thread beside the draft has the keys, loaded or not.
+  function reading() { return !!B && (split ? focus : primary) === 'thread'; }
+  if (B) Pneu.beside = { reading: reading }; // compose.js: Esc there discards nothing
+
+  // BESIDE_KEY: how the thread stood as r was pressed ({url, msgid, open,
+  // at, dy}), for the reply's page to show it so.
+  var BESIDE_KEY = 'pneu:beside';
+  var BESIDE_HOLD_MS = 3000;
+
+  function paneTop() { return split && T.root ? T.root.getBoundingClientRect().top : 0; }
+
+  function keepPlace(answered) {
+    if (!T.root) return;
+    var top = paneTop(), at = null;
+    T.items.some(function (a) { at = a; return a.getBoundingClientRect().bottom > top; });
+    var place = {
+      url: '/t/' + encodeURIComponent(T.root.dataset.account) + '/' + T.root.dataset.thread,
+      msgid: answered.dataset.msgid,
+      open: T.items.filter(function (a) { return !a.classList.contains('collapsed'); }).map(function (a) { return a.dataset.msgid; }),
+      at: at.dataset.msgid, dy: at.getBoundingClientRect().top - top,
+    };
+    storage(function (s) { s.setItem(BESIDE_KEY, JSON.stringify(place)); });
+  }
+
+  function keptPlace(answered) {
+    var v = null;
+    try { v = JSON.parse(storage(function (s) { return s.getItem(BESIDE_KEY); })); } catch (e) { /* none */ }
+    return v && answered && tri.decodeId(v.url) === tri.decodeId(B.url) && v.msgid === answered.dataset.msgid && Array.isArray(v.open) ? v : null;
+  }
+
+  function answeredIn(items) {
+    var f = B.root.querySelector('input[name=in_reply_to]');
+    var id = f ? f.value.replace(/^<|>$/g, '') : '';
+    return items.filter(function (a) { return tri.decodeId(a.dataset.msgid) === id; })[0] || null;
+  }
+
+  // syncAnswered marks the message being answered and names it at the
+  // thread's title, where a thread being read says what has scrolled under.
+  function syncAnswered(here) {
+    var a = answeredIn(T.items);
+    T.items.forEach(function (x) { x.classList.toggle('answering', x === a); });
+    var name = a && a.querySelector(':scope > header .name'), pos = a && a.querySelector(':scope > header > .pos');
+    var text = a ? 'replying to ' + (name && name.textContent || 'this message') + (pos ? ' · ' + pos.textContent : '') : '';
+    if (here.textContent !== text) here.textContent = text;
+  }
+
+  function loadBeside() {
+    if (T.root || B.loading) return;
+    B.loading = true;
+    fetchMain(B.url, 'thread').then(function (got) {
+      B.loading = false;
+      var items = Array.prototype.slice.call(got.main.querySelectorAll('article.message'));
+      var answered = answeredIn(items), place = keptPlace(answered);
+      items.forEach(function (a) {
+        if (place) a.classList.toggle('collapsed', place.open.indexOf(a.dataset.msgid) < 0);
+        else if (a === answered) a.classList.remove('collapsed');
+      });
+      panes.appendChild(got.main);
+      T.url = B.url;
+      T.label = got.label;
+      initThread(got.main);
+      if (answered) select(T, T.items.indexOf(answered), false);
+      holdPlace(got.main, place, answered);
+      // No pane was open to hear of a change while this was on its way.
+      if (tri.behind(T.label, L.need)) needThread(L.need);
+    }).catch(function (err) {
+      B.loading = false;
+      B.root.removeAttribute('data-beside'); // the draft has the window to itself
+      if (reading()) toDraft();
+      fail('Loading the thread', err);
+    });
+  }
+
+  // holdPlace scrolls root to where the thread stood, or to the message
+  // answered, and keeps it there while the mail frames find their heights:
+  // until the reader moves it, and not for long.
+  function holdPlace(root, place, answered) {
+    var at = place ? T.items.filter(function (a) { return a.dataset.msgid === place.at; })[0] : answered;
+    if (!at || !window.ResizeObserver) return;
+    var dy = place ? Number(place.dy) || 0 : null;
+    function put() {
+      if (!at.isConnected) return;
+      if (dy === null) { alignMessage(T.items.indexOf(at)); return; }
+      var sc = split ? root : document.scrollingElement;
+      sc.scrollTop += at.getBoundingClientRect().top - paneTop() - dy;
+    }
+    var ro = new ResizeObserver(put);
+    var timer = setTimeout(stop, BESIDE_HOLD_MS);
+    function stop() {
+      ro.disconnect();
+      clearTimeout(timer);
+      ['wheel', 'pointerdown', 'keydown'].forEach(function (n) { root.removeEventListener(n, stop, true); });
+      if (B.stop === stop) B.stop = null;
+    }
+    ['wheel', 'pointerdown', 'keydown'].forEach(function (n) { root.addEventListener(n, stop, { capture: true, passive: true }); });
+    B.stop = stop;
+    T.items.forEach(function (a) { ro.observe(a); });
+    put();
+  }
+
+  // swapTo shows kind's side of a narrow reply, each at its own scroll.
+  function swapTo(kind) {
+    if (split || primary === kind) return;
+    B.y[primary] = window.scrollY;
+    setPrimary(kind);
+    window.scrollTo({ top: B.y[kind] || 0, behavior: 'instant' });
+  }
+
+  function toThread() {
+    swapTo('thread');
+    setFocus('thread');
+    loadBeside();
+  }
+
+  // toDraft gives the keys back to the field that had them.
+  function toDraft() {
+    swapTo('compose');
+    setFocus('compose');
+    var f = B.held && B.held.isConnected && B.held.getClientRects().length ? B.held : B.root.querySelector('textarea');
+    if (f) f.focus({ preventScroll: true });
+  }
+
+  // besideDrags: a file dragged over a mail frame is the page's, as it is
+  // anywhere else on a compose page.
+  function besideDrags(doc) {
+    ['dragenter', 'dragover', 'drop'].forEach(function (n) {
+      doc.addEventListener(n, function (e) {
+        var d = Pneu.compose && Pneu.compose.drag;
+        if (d) (n === 'drop' ? d.drop : d.over)(e);
+      });
+    });
+  }
+
+  if (B) {
+    document.querySelector('#keybar [data-for="compose"] [data-ctx="beside"]').hidden = false;
+    // Tab walks from the draft's fields into the thread and back.
+    panes.addEventListener('focusin', function (e) {
+      var draft = B.root.contains(e.target);
+      if (draft && e.target.matches('input, textarea, select')) B.held = e.target;
+      if (split && focus !== (draft ? 'compose' : 'thread')) setFocus(draft ? 'compose' : 'thread');
+    });
+    // A click or Tab into a mail frame is the frame's: here it is only the
+    // window losing the focus to it.
+    window.addEventListener('blur', function () {
+      var a = document.activeElement;
+      if (split && a && a.tagName === 'IFRAME' && T.root && T.root.contains(a)) setFocus('thread');
+    });
+    if (B.root.contains(document.activeElement) && document.activeElement.matches('input, textarea, select')) B.held = document.activeElement;
+  }
 
   // ---- triage -------------------------------------------------------------
   // POST /tag (internal/web/tag.go is the contract). Requests run one at a
@@ -3163,6 +3334,7 @@
       ['l, →', 'Keys to the thread (opens the cursor row)'],
       ['Tab, ⇧Tab', 'Switch pane (not inside a mail body)'],
       ['+', 'Maximize the active pane · + again restores'],
+      ['Ctrl+.', 'Replying: to the thread beside the draft, and back (so does Esc)'],
     ]],
     ['Act', [
       ['a', 'Archive'],
@@ -3404,6 +3576,7 @@
     return function () {
       var a = cur(T);
       if (!a || !a.dataset.msgid || paneBusy()) return;
+      if (!touch) keepPlace(a);
       // data-msgid is already url.PathEscape'd by the server.
       openCompose('/reply/' + encodeURIComponent(a.dataset.account || T.root.dataset.account) +
         '/' + a.dataset.msgid + (all ? '?all=1' : ''));
@@ -3624,6 +3797,23 @@
       '.': toggleQuotes,
       m: function (e, ident) { attnChoose(e, 'thread', ident); },
     },
+    // The thread beside a reply: reading only. What writes, or leaves the
+    // draft for another, isn't here, so a stray key can't.
+    beside: {
+      j: scrollThread(1),
+      k: scrollThread(-1),
+      n: step(1),
+      p: step(-1),
+      h: toDraft,
+      u: toDraft,
+      Escape: toDraft,
+      Enter: function () { if (cur(T)) toggle(cur(T)); },
+      v: openGmail,
+      f: viewAttachments,
+      o: primaryLink,
+      L: linkHints,
+      '.': toggleQuotes,
+    },
     // Consulted after the active pane's map. On a page with no pane
     // (compose) only ANYWHERE applies: its fields and buttons own the rest.
     global: {
@@ -3664,11 +3854,20 @@
       return;
     }
     if (document.querySelector('dialog[open]')) return; // any other modal owns it too
+    if (B && e.key === '.' && e.ctrlKey && !e.metaKey && !e.altKey && !e.isComposing && !e.defaultPrevented) {
+      e.preventDefault();
+      // From a mail frame it is the thread that has the keys.
+      if (!e.repeat) (reading() || (e.target && e.target.ownerDocument !== document) ? toDraft : toThread)();
+      return;
+    }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
+    if (B && B.stop) B.stop(); // the reader moves the thread from here
     var t = e.target;
     var inFrame = !!(t && t.ownerDocument && t.ownerDocument !== document);
     // A key typed inside a mail frame: the thread pane has the keys.
     if (split && T.root && inFrame) setFocus('thread');
+    // Tab is the browser's on a reply: it walks the fields.
+    if (e.key === 'Tab' && B) return;
     // Tab inside a mail frame walks its links, as the browser does; on the
     // phone Tab is always the browser's (a keyboard reaches a row's Actions).
     if (e.key === 'Tab' && (inFrame || touch)) return;
@@ -3678,10 +3877,10 @@
     }
     var own = Object.prototype.hasOwnProperty;
     var key = own.call(ARROWS, e.key) ? ARROWS[e.key] : e.key;
-    var kind = activeKind();
+    var kind = reading() ? 'beside' : activeKind();
     var map = kind ? keys[kind] : null;
     var fn = map && own.call(map, key) && map[key];
-    if (typeof fn !== 'function' && (kind || own.call(ANYWHERE, key))) fn = own.call(keys.global, key) && keys.global[key];
+    if (typeof fn !== 'function' && ((kind && !B) || own.call(ANYWHERE, key))) fn = own.call(keys.global, key) && keys.global[key];
     if (typeof fn !== 'function') return;
     // Enter on a focused link, button or quote fold keeps its native meaning.
     if (e.key === 'Enter' && t && t.nodeType === 1 && t.closest('a, button, summary')) return;
@@ -4065,6 +4264,7 @@
       select(T, Math.max(gone, 0), false);
     }
     syncKeybar();
+    if (B) syncHere();
     return true;
   }
 

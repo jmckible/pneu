@@ -193,6 +193,7 @@ them here if they're wrong.
   first blurs any input; on a search's list with no thread pane open, Esc
   leaves the search).
   Panes: `h` (`←`) list · `l` (`→`) thread · `Tab`/`Shift+Tab` switch · `Esc` (list) closes the thread · `+` maximize.
+  Replying: `Ctrl+.` between the draft and the thread beside it.
   Act: `a` archive · `A` the sweep: Noise's Trash all, Later's Clear
   (Later and Noise only; below) ·
   `t` or `#` trash · `!` spam · `s` star · `U` unread ·
@@ -882,6 +883,26 @@ it unknown and uncached. An unpaged list never asks.
 Reached by `c`. Plain text. Fields: from (account picker, defaults to the
 account of the current view's last-opened thread), to, cc, subject, body.
 Same send/discard keys as inline reply. *default*
+
+**The thread beside a reply** (the desk). A reply shows the thread it
+answers, to read while writing. In the split the draft takes the list's
+place, on the left, and the thread stays on the right as it stood when `r`
+was pressed: the same messages open, at the same place. The draft is `84ch`
+wide, room for a quoted line, while that leaves the thread `72ch`, and the
+list's width otherwise; a portrait window has the draft above and the
+thread below, half each. Where there is no room for two, the page shows the
+draft and `Ctrl+.` swaps it for the thread and back. The message answered
+has the accent's edge, and the thread's title says `replying to Kai · 8 of
+8`.
+`Ctrl+.` moves the keys between the draft and the thread (Tab walks the
+fields, as anywhere); a click does too. In the thread `j/k`, `n/p`,
+`Enter`, `.`, `o`, `L`, `f` and `v` work as on its own page, and nothing
+that writes or leaves for another message does, so a stray key can't act
+on mail or drop the draft. `Esc`, `u` and `h` there go back to the field
+that had the focus, never discarding: only `Esc` outside the thread and
+the fields does that. New mail in the thread comes in as it arrives, and
+isn't marked read. A thread that can't be loaded leaves the draft the
+window. A new message, and the phone, have no thread beside them.
 
 **Files.** The paperclip beside Send opens the file picker; each file is a
 chip under the body with its name, size and a remove button, a thumbnail

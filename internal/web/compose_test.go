@@ -69,7 +69,7 @@ func attrs(tag string) map[string]string {
 
 func parseForm(t *testing.T, body string) composeForm {
 	t.Helper()
-	if !strings.Contains(body, `<main class="compose">`) && !strings.Contains(body, `<main class="compose card">`) {
+	if !strings.Contains(body, `<main class="compose"`) && !strings.Contains(body, `<main class="compose card">`) {
 		t.Fatalf("not a compose page:\n%s", body)
 	}
 	f := composeForm{values: url.Values{}}
@@ -812,6 +812,34 @@ func TestReplyRefs(t *testing.T) {
 		irt, refs := replyRefs(c.h, "o@x")
 		if irt != c.wantIRT || refs != c.want {
 			t.Errorf("%s: %q %q", c.name, irt, refs)
+		}
+	}
+}
+
+// The desk's reply names the thread it answers, for app.js to show beside
+// the draft, and still does when a refused send renders the page again.
+func TestReplyNamesItsThread(t *testing.T) {
+	t.Parallel()
+	s := newTagFixture(t).s
+	beside := regexp.MustCompile(`<main class="compose" data-beside="(/t/personal/[0-9a-f]+)">`)
+	_, body := get(t, s, "/reply/personal/"+url.PathEscape(cabin3))
+	m := beside.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("the reply names no thread")
+	}
+	if thread := getOK(t, s, m[1]); !strings.Contains(thread, `data-msgid="`+url.PathEscape(cabin3)+`"`) {
+		t.Errorf("%s doesn't hold the message answered", m[1])
+	}
+	f := replyForm(t, s, "personal", cabin3, false)
+	v := url.Values{"account": {"personal"}, "to": {"not an address"}, "subject": {"x"}, "body": {"x"}, "in_reply_to": {f.values.Get("in_reply_to")}}
+	w := postSend(s, v)
+	if got := beside.FindStringSubmatch(w.Body.String()); w.Code != http.StatusBadRequest || got == nil || got[1] != m[1] {
+		t.Errorf("refused send: %d, beside %q, want 400 and %s", w.Code, got, m[1])
+	}
+	v.Set("in_reply_to", "<gone@nowhere.example>")
+	for name, page := range map[string]string{"a new message": getOK(t, s, "/compose"), "an original that's gone": postSend(s, v).Body.String()} {
+		if strings.Contains(page, "data-beside=") {
+			t.Errorf("%s names a thread", name)
 		}
 	}
 }

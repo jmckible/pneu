@@ -146,8 +146,9 @@ try {
       if (r.exceptionDetails) throw new Error('eval: ' + (r.exceptionDetails.exception?.description || r.exceptionDetails.text));
       return r.result.value === undefined ? null : r.result.value;
     },
-    async screen({ width, height, top = 0, left = 0, right = 0 }) {
-      await must('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 3, mobile: true });
+    async screen({ width, height, top = 0, left = 0, right = 0, desk = false }) {
+      await must('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: desk ? 1 : 3, mobile: !desk });
+      if (desk) return;
       const m = await send('Emulation.setSafeAreaInsetsOverride', { insets: { top, topMax: top, bottom: 0, bottomMax: 0, left, leftMax: left, right, rightMax: right } });
       if (m.error && (top || left || right)) throw new Error('insets: ' + m.error.message);
     },
@@ -165,8 +166,9 @@ try {
     async key({ key, ctrl, shift }) {
       // A letter's code is its capital's; "." by the same rule is Delete.
       const code = /^[a-z0-9]$/i.test(key) ? key.toUpperCase().charCodeAt(0) : 0;
+      const plain = !ctrl && key.length === 1; // Escape types nothing
       const p = { key, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) };
-      await must('Input.dispatchKeyEvent', { ...p, type: ctrl ? 'rawKeyDown' : 'keyDown', ...(ctrl ? {} : { text: key }) });
+      await must('Input.dispatchKeyEvent', { ...p, type: plain ? 'keyDown' : 'rawKeyDown', ...(plain ? { text: key } : {}) });
       await must('Input.dispatchKeyEvent', { ...p, type: 'keyUp' });
     },
   };

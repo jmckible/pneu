@@ -98,6 +98,7 @@ type composePage struct {
 	MessageID  string // generated at render; POSTed back so a resubmit can't send twice
 	Files      string // the manifest (parseManifest) as the form posted it, for a re-render
 	QuoteFrom  string // original shown as HTML: /body URL the browser quotes from
+	Beside     string // the thread replied to, /t/<account>/<thread>: the desk shows it beside the draft
 	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>, the account it was opened under
 	Err        string
 }
@@ -147,6 +148,7 @@ func (s *Server) renderCompose(w http.ResponseWriter, r *http.Request, status in
 	// and restores the real Origin on POST /send. Only this page is a form.
 	usePolicy(w, PolicyCompose)
 	data.Locked = data.InReplyTo != ""
+	data.Beside = s.besidePath(r, data)
 	if data.MessageID == "" {
 		data.MessageID = newMessageID()
 	}
@@ -154,6 +156,27 @@ func (s *Server) renderCompose(w http.ResponseWriter, r *http.Request, status in
 		data.DraftKey = draftKey(data.Account, data.InReplyTo)
 	}
 	s.render(w, status, "compose", data)
+}
+
+// besidePath is the path of the thread a reply answers, which the desk's
+// page shows beside the draft (app.js "the thread beside a reply"); "" for
+// a new message, on the phone, and when notmuch has no thread to name. The
+// reply is whole without it, so a failure is only logged.
+func (s *Server) besidePath(r *http.Request, data composePage) string {
+	id := strings.TrimSuffix(strings.TrimPrefix(data.InReplyTo, "<"), ">")
+	acct, ok := s.byName[data.Account]
+	if _, phone := phoneOf(r); phone || !ok || !validID(id) {
+		return ""
+	}
+	thread, err := acct.ThreadOf(r.Context(), id)
+	if err != nil {
+		log.Printf("compose %s: thread of the original: %v", acct.Name, err)
+		return ""
+	}
+	if !threadIDRE.MatchString(thread) {
+		return ""
+	}
+	return "/t/" + url.PathEscape(acct.Name) + "/" + thread
 }
 
 func draftKey(account, inReplyTo string) string {

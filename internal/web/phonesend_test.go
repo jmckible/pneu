@@ -887,7 +887,7 @@ func TestPhoneComposePages(t *testing.T) {
 	}
 	// The desk's compose page is not the card.
 	w := do(fx.s, "GET", "/compose?account=personal", withCookie)
-	if body := w.Body.String(); w.Code != 200 || strings.Contains(body, `class="compose card"`) || !strings.Contains(body, `<main class="compose">`) || !strings.Contains(body, `accept="`) && !strings.Contains(body, `class="picker"`) {
+	if body := w.Body.String(); w.Code != 200 || strings.Contains(body, `class="compose card"`) || !strings.Contains(body, `<main class="compose"`) || !strings.Contains(body, `accept="`) && !strings.Contains(body, `class="picker"`) {
 		t.Errorf("the desk's compose page: %d", w.Code)
 	}
 }

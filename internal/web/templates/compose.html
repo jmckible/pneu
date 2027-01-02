@@ -1,4 +1,4 @@
-{{define "content"}}{{if .Phone}}{{template "card" .}}{{else}}<main class="compose">
+{{define "content"}}{{if .Phone}}{{template "card" .}}{{else}}<main class="compose"{{if .Beside}} data-beside="{{.Beside}}"{{end}}>
 {{- if .Err}}
 <p class="error" role="alert">{{.Err}}</p>
 {{- end}}
