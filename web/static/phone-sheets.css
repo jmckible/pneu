@@ -604,11 +604,23 @@ body[data-phone] li.row[data-swipe] > .face { background: var(--bg); will-change
    Later's and Noise's is, whose button is drawn as this is (app.css .sweep): the
    first row of each stands in one place, so a switch between them moves
    none (docs/phone-native.md "Ruled", 2026-12-31). */
-body[data-phone] main li.sec { display: flex; align-items: center; gap: 7px; padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
+body[data-phone] main li.sec { box-sizing: border-box; display: flex; align-items: center; gap: 7px; height: 0; min-height: calc(var(--t-title3) * var(--lh-title3) + 30px); padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
 body[data-phone] main li.sec:first-child { box-sizing: border-box; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
 body[data-phone] main li.sec .ico { flex: none; width: 19px; height: 19px; color: var(--l2); }
 body[data-phone] main li.sec[data-sec=now] .ico { color: var(--accent); }
 body[data-phone] main li.sec[data-sec=now] .ico path:first-child { fill: currentColor; }
+/* The last row of a section takes its heading with it, in the one motion
+   its gap closes in (shell.js mark, motion.js leave), and Today rises into
+   the strip as Now goes: so what is drawn next, without the heading, is
+   what is already there. By the rows left and not by a script, so a row
+   put back brings its heading back. A heading's height is its min-height
+   (height 0): a length, which can move. */
+body[data-phone] main ol:not(:has(> li[data-attn=now]:not(.leaving, .removing, [data-leaving]))) > li.sec[data-sec=today] { min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
+body[data-phone] main ol:not(:has(> li[data-attn=now]:not(.leaving, .removing, [data-leaving]))) > li.sec[data-sec=now],
+body[data-phone] main ol:not(:has(> li:not(.sec, .cursor, [data-attn=now], .leaving, .removing, [data-leaving]))) > li.sec[data-sec=today] { min-height: 0; padding-top: 0; padding-bottom: 0; border-bottom-width: 0; opacity: 0; overflow: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  body[data-phone] main li.sec { transition: min-height 200ms ease-in-out, padding 200ms ease-in-out, opacity 120ms ease-out; }
+}
 
 /* The floating controls of every list (base.html phone-controls): the
    capsule, search and compose over the home indicator (compose at the

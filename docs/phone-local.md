@@ -756,8 +756,9 @@ dates all follow from the rows left).
   mark. Another window's erase ends this, as it takes the rows and their
   marks: what is stored after it is drawn. A partial that isn't drawn
   (2b: a complete copy stays) ends none.
-- The removed row closes its gap (200ms, none under Reduce Motion), then
-  the rows are redrawn. Nothing is redrawn while the page **holds**: a
+- The removed row closes its gap (200ms, none under Reduce Motion), and a
+  section's last row its heading with it (docs/phone-native.md "Ruled",
+  2027-01-01), then the rows are redrawn. Nothing is redrawn while the page **holds**: a
   finger down, a sheet, the chooser, search or the erase question open, a
   row leaving, a swipe or a pull under way. A redraw owed is remembered
   apart from bytes waiting, and done when the last hold ends: after the

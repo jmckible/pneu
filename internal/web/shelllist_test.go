@@ -798,6 +798,12 @@ func TestPhoneListStrip(t *testing.T) {
 			t.Errorf("%d rules for %s", n, sel)
 		}
 	}
+	// As Now's last row goes, Today takes the strip's shape: what is drawn
+	// next has it first, and must find it where it is.
+	rise := regexp.MustCompile(`(?m)^body\[data-phone\] main ol:not\(:has\(> li\[data-attn=now\]:not\(\.leaving, \.removing, \[data-leaving\]\)\)\) > li\.sec\[data-sec=today\] \{ ([^}]*) \}`).FindStringSubmatch(css)
+	if want := "min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep);"; rise == nil || rise[1] != want {
+		t.Errorf("Today rising into the strip: %q, want %q", rise, want)
+	}
 	// The sweep's button is drawn as the heading it stands in for.
 	for _, want := range []struct{ sel, decls string }{
 		{"body[data-phone] main li.sec", "gap: 7px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700;"},

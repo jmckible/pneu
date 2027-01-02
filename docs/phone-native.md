@@ -240,6 +240,17 @@ The owner, 2026-12-31:
   and Noise lost theirs on 2026-12-26: the phone draws none anywhere. The
   desk's Later and Noise keep theirs.
 
+2027-01-01:
+
+- **A section's last row takes its heading with it**, in the one motion
+  its gap closes in: Now fades and shuts while Today rises into the strip,
+  taking the strip's height and hairline on the way. Before, Now stood
+  over nothing until the rows were drawn again (200ms in the shell, two
+  seconds and a fetch online), then went in one frame, and every row under
+  it jumped. It is CSS alone, by the rows still standing
+  (`phone-sheets.css`), so a row put back brings its heading back, and the
+  redraw that follows finds everything where it goes.
+
 ### What is whose
 
 Settled with `pwa-assessment`, 2026-12-14. The online list (`list.html`
