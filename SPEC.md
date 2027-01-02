@@ -702,6 +702,10 @@ it unknown and uncached. An unpaged list never asks.
 - **Message chrome:** flat, no indentation by depth. Each message is a card
   with a 3px left rail: border color at rest, `--fg` when unread, `--accent`
   under the cursor. Header shows `n of N` on the right.
+- **Days:** a divider over the first message and where the day changes,
+  naming a silence before it. The phone has none: a card's time carries
+  its day there, as the list writes it (`Oct 7, 7:28 AM`), unless that is
+  today.
 - **Expanded message:** from, to/cc, date, then the body in the sandboxed
   frame (HTML) or a `<pre>` (text). Attachments as a list under the body.
   A remote image never loads from its own host: only from pneu's image

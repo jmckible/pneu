@@ -816,7 +816,9 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 		}
 		v := s.messageView(acct, m, len(data.Messages) > 0, phone)
 		v.Pos = len(data.Messages) + 1
-		if n := len(data.Messages); n == 0 || v.Rel != data.Messages[n-1].Rel {
+		if phone {
+			v.Clock = dayClock(v.when, s.now()) // in place of the dividers
+		} else if n := len(data.Messages); n == 0 || v.Rel != data.Messages[n-1].Rel {
 			v.Day = true
 			if n > 0 {
 				v.Gap = gapLabel(data.Messages[n-1].when, v.when)

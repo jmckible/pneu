@@ -1349,13 +1349,16 @@
 
   // articleSig is a message's markup as the server sent it, less what
   // changes without its content changing: the class (read, flagged, and
-  // the page's own collapsed and selected) and its "2 of 3". Taken before
-  // the page adds anything to the article (initThread, patchThread).
+  // the page's own collapsed and selected), its "2 of 3", and its time's
+  // words (the phone's gain the day at midnight; datetime stays). Taken
+  // before the page adds anything to the article (initThread, patchThread).
   function articleSig(a) {
     var c = a.cloneNode(true);
     c.removeAttribute('class');
     var pos = c.querySelector(':scope > header > .pos');
     if (pos) pos.remove();
+    var time = c.querySelector(':scope > header > time');
+    if (time) time.textContent = '';
     return c.outerHTML;
   }
 
@@ -4215,8 +4218,10 @@
         // The server's read and flagged; collapsed is the page's.
         old.classList.toggle('unread', n.classList.contains('unread'));
         old.classList.toggle('flagged', n.classList.contains('flagged'));
-        var pos = old.querySelector(':scope > header > .pos'), npos = n.querySelector(':scope > header > .pos');
-        if (pos && npos) pos.textContent = npos.textContent;
+        ['.pos', 'time'].forEach(function (sel) {
+          var was = old.querySelector(':scope > header > ' + sel), now = n.querySelector(':scope > header > ' + sel);
+          if (was && now) was.textContent = now.textContent;
+        });
         prev = old;
         return old;
       }

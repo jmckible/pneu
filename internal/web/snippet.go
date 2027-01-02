@@ -133,6 +133,15 @@ func gapLabel(prev, t time.Time) string {
 
 func clock(t time.Time) string { return t.Format("3:04 PM") }
 
+// dayClock is the phone's time on a card: the time, after its day in the
+// list's words (shortDate) when that isn't today.
+func dayClock(t, now time.Time) string {
+	if calendarDays(t, now) == 0 {
+		return clock(t)
+	}
+	return shortDate(t, now) + ", " + clock(t)
+}
+
 // shortAuthors is a list of several authors as first names (firstName);
 // a single author stays whole.
 func shortAuthors(list string) string {

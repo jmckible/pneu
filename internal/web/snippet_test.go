@@ -134,6 +134,36 @@ func TestContextDates(t *testing.T) {
 	}
 }
 
+// The phone's thread has no dividers: each card's time carries its day,
+// unless that is today.
+func TestPhoneThreadDays(t *testing.T) {
+	t.Parallel()
+	s := newServer(t)
+	thread := threadURL(t, s, "/", "November offsite venue")
+	h := s.PhoneHandler(pairedPhone())
+	for _, c := range []struct {
+		now  time.Time
+		want string
+	}{
+		{time.Date(2026, 10, 7, 23, 0, 0, 0, time.Local), "7:28 AM"},
+		{time.Date(2026, 10, 8, 0, 30, 0, 0, time.Local), "Oct 7, 7:28 AM"},
+		{time.Date(2027, 1, 1, 12, 0, 0, 0, time.Local), "10/7/26, 7:28 AM"},
+	} {
+		s.now = func() time.Time { return c.now }
+		w := phoneGet(h, thread)
+		if w.Code != 200 {
+			t.Fatalf("phone: %d", w.Code)
+		}
+		body := w.Body.String()
+		if strings.Contains(body, `class="day"`) {
+			t.Errorf("%v: a day divider", c.now)
+		}
+		if want := `title="Wed, Oct 7, 2026 at 7:28 AM">` + c.want + `</time>`; !strings.Contains(body, want) {
+			t.Errorf("%v: no %s", c.now, want)
+		}
+	}
+}
+
 func TestShortNames(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{
