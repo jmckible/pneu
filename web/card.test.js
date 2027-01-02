@@ -955,6 +955,24 @@ test('a slow quote never lands once a send has been tried, whatever it answered'
   assert.match(A.field('body').value, /> the original/);
 });
 
+test('the quote of what was shown takes the place of the text part\'s, which stays if it can\'t or was edited', async () => {
+  const text = 'On Fri, Priya wrote:\n> **Lamp 5** is 2\\-year\n';
+  const reply = { key: 'reply:personal:m@x', inReplyTo: '<m@x>', subject: 'Re: Saturday', to: 'priya@x.example', body: '\n' + text, quoteFrom: '/quote/personal/m%40x' };
+  const shown = [200, { html: 'Lamp 5 is 2-year', cids: {} }];
+  for (const [type, answer, want] of [
+    [null, shown, /^\n*On Fri, Priya wrote:\n> Lamp 5 is 2-year\n$/],
+    [(v) => 'Yes!' + v, shown, /^Yes!\n*On Fri, Priya wrote:\n> Lamp 5 is 2-year\n$/],
+    [(v) => v.replace('Lamp 5', 'Lamp'), shown, /\n> \*\*Lamp\*\* is 2\\-year\n$/],
+    [null, [500, {}], /\n> \*\*Lamp 5\*\* is 2\\-year\n$/],
+  ]) {
+    const W = world();
+    const A = page(W, { card: newCard(reply) });
+    if (type) A.type('body', type(A.field('body').value));
+    await W.answer('/quote/personal/m%40x', answer[0], answer[1]);
+    assert.match(A.field('body').value, want);
+  }
+});
+
 test('Cancel on an untouched reply whose quote came by fetch leaves and stores nothing', async () => {
   const W = world();
   const A = page(W, { card: newCard({ key: 'reply:personal:m@x', inReplyTo: '<m@x>', subject: 'Re: Saturday', to: 'priya@x.example', body: '\nOn Fri, Priya wrote:\n', quoteFrom: '/quote/personal/m%40x' }) });

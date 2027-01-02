@@ -52,6 +52,11 @@ test('htmlToText: links show href only when it differs from the text', () => {
     'See the docs <https://example.com/x>.\n\nhttps://example.com/y\n\na@example.com\n\ntop\n\nDirect: 651-379-2240');
 });
 
+test('htmlToText: a link\'s note follows its last word, before the break its block leaves', () => {
+  const doc = h('body', h('a', { href: 'https://example.com/a b' }, h('div', 'View it')), h('p', 'after'));
+  assert.equal(C.htmlToText(doc), 'View it <https://example.com/a%20b>\n\nafter');
+});
+
 test('htmlToText: blockquote lines get "> ", nested twice', () => {
   const doc = h('body', h('p', 'Reply'),
     h('blockquote', h('p', 'quoted'), h('p', 'more'), h('blockquote', 'deeper')), 'end');

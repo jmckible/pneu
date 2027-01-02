@@ -220,9 +220,10 @@ func TestReplyHTMLOnly(t *testing.T) {
 	if !strings.HasSuffix(body, " The Weekend Reader <issue@weekendreader.example> wrote:\n") || strings.Contains(body, "\n>") {
 		t.Errorf("html-only body %q: want attribution and no quote", body)
 	}
-	// multipart/alternative quotes its text/plain half, server side.
+	// multipart/alternative is shown as HTML, so it is quoted from there; the
+	// text/plain half's quote is in the page for when that can't be had.
 	f = replyForm(t, fx.s, "personal", kitchen2, false)
-	if f.quote != "" || !strings.Contains(f.values.Get("body"), "\n> ") {
+	if f.quote != "/body/personal/"+url.PathEscape(kitchen2) || !strings.Contains(f.values.Get("body"), "\n> ") {
 		t.Errorf("alternative: quote-from %q body %q", f.quote, f.values.Get("body"))
 	}
 }
@@ -986,6 +987,11 @@ func TestQuoteHTML(t *testing.T) {
 		{"On x wrote:\n> one\nmid\nOn y wrote:\n>> two", `<div class="gmail_quote"><div dir="ltr" class="gmail_attr">On x wrote:<br></div>` +
 			bq + "one<br>\n</blockquote></div>\nmid<br>\n" +
 			`<div class="gmail_quote"><div dir="ltr" class="gmail_attr">On y wrote:<br></div>` + bq + bq + "two<br>\n</blockquote></blockquote></div>\n"},
+		// A quoted link's note is the link again; a typed one stays as typed.
+		{"see it <https://x.example/>\n> the docs <https://x.example/?a=1&b=2>, or mail <mailto:a@x.example> x <y>", "see it &lt;" +
+			`<a href="https://x.example/" target="_blank" rel="noopener">https://x.example/</a>&gt;<br>` + "\n" +
+			`<div class="gmail_quote">` + bq + `the <a href="https://x.example/?a=1&amp;b=2" target="_blank" rel="noopener">docs</a>, or ` +
+			`<a href="mailto:a@x.example" target="_blank" rel="noopener">mail</a> x &lt;y&gt;<br>` + "\n</blockquote></div>\n"},
 		// Spacing and links survive.
 		{"  a  b https://x.example/", "&nbsp;&nbsp;a &nbsp;b " + `<a href="https://x.example/" target="_blank" rel="noopener">https://x.example/</a><br>` + "\n"},
 	} {

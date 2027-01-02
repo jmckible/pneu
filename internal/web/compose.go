@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"mime"
 	"mime/quotedprintable"
@@ -96,7 +97,7 @@ type composePage struct {
 	References string
 	MessageID  string // generated at render; POSTed back so a resubmit can't send twice
 	Files      string // the manifest (parseManifest) as the form posted it, for a re-render
-	QuoteFrom  string // HTML-only original: /body URL the browser quotes from
+	QuoteFrom  string // original shown as HTML: /body URL the browser quotes from
 	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>, the account it was opened under
 	Err        string
 }
@@ -242,9 +243,12 @@ func attribution(m *notmuch.Message) string {
 	return "On " + longDate(time.Unix(m.Timestamp, 0).Local()) + " " + who + " wrote:"
 }
 
-// quoteOf quotes the original's text body. With no text/plain body but an
-// HTML one it returns html=true and no text: the server has no HTML parser,
-// so the browser quotes from the sanitized DOM.
+// quoteOf quotes the original's text/plain body. html says the original is
+// shown as HTML: a reply quotes what was shown, and a sender's text part can
+// be something else (markdown, escapes, notes of every link), which also
+// keeps Gmail from folding the quote. The server has no HTML parser, so the
+// browser quotes from the sanitized DOM in place of this text, which stays
+// when it can't.
 func quoteOf(m *notmuch.Message) (quote string, html bool) {
 	var plain *notmuch.Part
 	var walk func(parts []notmuch.Part)
@@ -260,16 +264,17 @@ func quoteOf(m *notmuch.Message) (quote string, html bool) {
 			case isAttachment(p):
 			case ct == "text/plain" && p.HasContent:
 				plain = p
-			case ct == "text/html":
-				html = true
 			}
 		}
 	}
 	walk(m.Body)
+	if b := chooseBody(m.Body); b != nil {
+		html = lowerType(b) == "text/html"
+	}
 	if plain == nil {
 		return "", html
 	}
-	return quoteText(plain.Content), false
+	return quoteText(plain.Content), html
 }
 
 func quoteText(s string) string {
@@ -1123,7 +1128,8 @@ const quoteStyle = `margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1e
 // right above it, becomes div.gmail_quote > div.gmail_attr +
 // blockquote.gmail_quote, one nested blockquote per '>' level. Gmail only
 // guesses at plain-text quotes, and misses when the original was HTML. A
-// marker's line becomes its image's tag, from imgs.
+// quoted link's note becomes the link (quotedLine). A marker's line becomes
+// its image's tag, from imgs.
 func quoteHTML(body string, imgs map[string]string) string {
 	lines := plainLines(strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n"))
 	isAttr := func(i int) bool {
@@ -1158,7 +1164,11 @@ func quoteHTML(body string, imgs map[string]string) string {
 			b.WriteString(tag + "<br>\n")
 			continue
 		}
-		b.WriteString(htmlLine(l.text) + "<br>\n")
+		line := htmlLine
+		if l.depth > 0 {
+			line = quotedLine
+		}
+		b.WriteString(line(l.text) + "<br>\n")
 	}
 	for ; depth > 0; depth-- {
 		b.WriteString("</blockquote>")
@@ -1169,11 +1179,35 @@ func quoteHTML(body string, imgs map[string]string) string {
 	return b.String()
 }
 
+// linkNoteRE is a word and the note of its link's target, as compose.js's
+// htmlToText writes a link: "the docs <https://example.com/x>".
+var linkNoteRE = regexp.MustCompile(`([^\s<>]+) <((?:https?://|mailto:)[^\s<>]+)>`)
+
+// quotedLine is htmlLine for a quoted line, with each link's note made the
+// link again, so the HTML reads as the original did. The text doesn't say
+// where the link's words began, so only the last one carries it.
+func quotedLine(s string) string {
+	var b strings.Builder
+	last := 0
+	for _, m := range linkNoteRE.FindAllStringSubmatchIndex(s, -1) {
+		linkify(&b, s[last:m[0]])
+		b.WriteString(`<a href="` + html.EscapeString(s[m[4]:m[5]]) + `" target="_blank" rel="noopener">` +
+			html.EscapeString(s[m[2]:m[3]]) + `</a>`)
+		last = m[1]
+	}
+	linkify(&b, s[last:])
+	return keepSpaces(b.String())
+}
+
 // htmlLine escapes and links one line, keeping runs of spaces.
 func htmlLine(s string) string {
 	var b strings.Builder
 	linkify(&b, s)
-	out := strings.ReplaceAll(b.String(), "  ", " &nbsp;")
+	return keepSpaces(b.String())
+}
+
+func keepSpaces(s string) string {
+	out := strings.ReplaceAll(s, "  ", " &nbsp;")
 	if strings.HasPrefix(out, " ") {
 		out = "&nbsp;" + out[1:]
 	}

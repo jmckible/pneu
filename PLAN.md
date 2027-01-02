@@ -75,12 +75,15 @@
    `user.primary_email`/`user.other_email` it fills the recipients, but From is
    set by the server from the account whose database the thread came from —
    notmuch prefers whichever user address it finds in the original's headers,
-   which is the wrong one for a message the other account sent. HTML-only mail is
-   quoted from the sanitized DOM in the browser (the server has no HTML library).
+   which is the wrong one for a message the other account sent. Mail shown as HTML
+   is quoted from the sanitized DOM in the browser (the server has no HTML
+   library), so the quote is what was read: a sender's text part can be markdown
+   or a list of link targets, and is the quote only when the HTML can't be had.
    A reply that quotes goes out as multipart/alternative: the typed text, plus
    an HTML twin generated from it with the quote in Gmail's `gmail_quote` markup,
    since Gmail folds plain-text quotes only when it can match them to the
-   original's text, which it often can't. Quoting the original's own HTML, as
+   original's text, which it often can't. A quoted link is `word <url>` in the
+   text and a link on the word in the twin. Quoting the original's own HTML, as
    Gmail does, was weighed and declined: hidden HTML can diverge from the edited
    text (a trimmed quote could still go out), it needs a sanitizer on the way
    out, it forwards trackers to new recipients, and it complicates draft,

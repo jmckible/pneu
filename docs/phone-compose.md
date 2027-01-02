@@ -336,7 +336,8 @@ type tokens, fields at 16px or more so iOS doesn't zoom.
   dropped image is attached, never inline: the phone makes no
   `[image: …]` line.
 - **Quotes:** a reply keeps the desk's quote, `data-quote-from`'s
-  sanitized extraction included; the quote's own insertion doesn't make
+  sanitized extraction included (it takes the text part's quote's
+  place); the quote's own insertion doesn't make
   the draft dirty, and none lands once a send has started.
 - **No keyboard shortcut sends** (review 15): on the phone the native
   form submit is prevented, Ctrl/Cmd+Enter doesn't send, and Escape

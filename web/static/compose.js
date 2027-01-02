@@ -1,5 +1,5 @@
 // compose.js — the browser half of reply and compose (internal/web/compose.go
-// is the contract): the HTML-only quote, address autocomplete, Cc/Bcc
+// is the contract): the quote of an HTML original, address autocomplete, Cc/Bcc
 // reveal, localStorage drafts, attachments and images in the text,
 // Ctrl+Enter. On the phone the same page is the card (docs/phone-compose.md,
 // section 8), which sends by fetch, and every online phone page settles a
@@ -85,7 +85,12 @@
       var bare = href.replace(/^mailto:/i, '');
       // An image link with no alt text adds nothing but a tracking URL; a
       // tel: link's text is the number (noted, it breaks Gmail's quote fold).
-      if (text && href && href.charAt(0) !== '#' && !/^tel:/i.test(href) && text !== href && text !== bare) out.text(' <' + href + '>');
+      if (text && href && href.charAt(0) !== '#' && !/^tel:/i.test(href) && text !== href && text !== bare) {
+        // Right after the link's last word, before any break its blocks left:
+        // the server makes the word and its note a link again (quotedLine).
+        var end = /\s*$/.exec(out.s)[0];
+        out.s = out.s.slice(0, out.s.length - end.length) + ' <' + href.replace(/\s+/g, '%20') + '>' + end;
+      }
       return;
     }
     if (nm === 'TD' || nm === 'TH') { each(out, st); out.text(' '); return; }
@@ -2031,11 +2036,13 @@
       if (!f || !f.matches('input, select')) bodyEl.focus({ preventScroll: true });
     }
 
-    // ---- HTML-only quote ----
+    // ---- the quote of an original shown as HTML ----
+    // The page comes with the quote of its text/plain part, if it has one;
+    // what was shown takes its place, or it stays if that can't be had.
 
     var quoteFrom = bodyEl.dataset.quoteFrom;
     if (quoteFrom && !restored && !hadError && !pending) {
-      var tail = bodyEl.defaultValue.replace(/^\n+/, ''); // the attribution line
+      var tail = bodyEl.defaultValue.replace(/^\n+/, ''); // the attribution line and the text part's quote
       fetch(quoteFrom, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
         .then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -2050,21 +2057,23 @@
             document.body.dataset.origin || location.origin);
           var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
           var q = quote(htmlToText(doc.body));
-          if (q) afterModal(function () { append(q); });
+          if (q) afterModal(function () { requote(q); });
         })
-        .catch(function (err) { flash('Could not quote the original: ' + err.message, 'error'); });
+        .catch(function (err) { if (tail.indexOf('\n>') < 0) flash('Could not quote the original: ' + err.message, 'error'); });
     }
-    function append(q) {
+    function requote(q) {
       // Restored since, from the cache; or a send has been tried, or ever
       // was: the quote never changes what a draft id was sent with.
       if (restored || submitting || pending || quoteDead || sent || sendAsk) return;
       var v = bodyEl.value, was = current();
       var untouched = card && opened && sameFields(was, opened);
-      // Untouched, or typed into above the attribution only: append.
+      // Untouched, or typed into above the attribution only.
       if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
       var a = bodyEl.selectionStart, b = bodyEl.selectionEnd, top = bodyEl.scrollTop;
-      if (touched) edit(v.length, v.length, q);
-      else bodyEl.value = v + q;
+      var at = v.length - tail.length, text = tail.slice(0, tail.indexOf('\n') + 1) + q;
+      if (text === tail) return;
+      if (touched) edit(at, v.length, text);
+      else bodyEl.value = v.slice(0, at) + text;
       bodyEl.setSelectionRange(a, b);
       bodyEl.scrollTop = top;
       // The quote's own insertion doesn't make the card's draft changed.
