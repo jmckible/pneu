@@ -119,7 +119,7 @@ test('every icon named is in the page\'s one set, and the set is drawn once', ()
   const want = new Set([...Object.values(T.ICONS), ...['now', 'today', 'later', 'never'].map(T.levelIcon)]);
   for (const n of want) assert.ok(names.includes(n), n + ' is not in phone-icons');
   for (const n of names) assert.ok(want.has(n), n + ' is in phone-icons and nothing shows it');
-  assert.equal((base.match(/\{\{template "phone-icons"\}\}/g) || []).length, 1, 'the set is rendered once');
+  assert.equal((base.match(/\{\{template "phone-icons"\}\}/g) || []).length, 2, 'the set is rendered once on the phone\'s pages, once on the desk\'s');
   // Each is drawn: its station-ico branch has a shape with geometry, not
   // an empty branch that still yields an svg with the right name.
   const ico = base.slice(base.indexOf('{{define "station-ico"}}'));

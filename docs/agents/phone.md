@@ -1,7 +1,7 @@
 # The phone: working notes for agents
 
 Part of the working contract: AGENTS.md is the index and the rules that hold
-everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `cmd/pneu/phoneqr.go`, `internal/control/phone.go`, `pair.js` and `web/pair.test.js`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests, `web/card.test.js`.
+everywhere, and this file is its detail for `internal/phone`, the phone listener's side of `internal/web` (`PhoneHandler`, `notify.go`, `buzz.go`, `shell.go`, `touch.js`, `toast.js`, `notify.js`, `resume.js`, `shell.js`, `shell-list.js`, `shell-act.js`, `dialog.js`, `shell.css`, `phone-sheets.css`, `phone-worker.js`, `shell-worker.js`, `shell.html`), `checkin.go`, `cmd/pneu/phone.go`, `cmd/pneu/phoneqr.go`, `internal/control/phone.go`, `pair.js` and `web/pair.test.js`, `scripts/phoneshot`, `scripts/shellworker.mjs`, `.py` and `swcalls.js`, `web/shellworker.test.js`, `web/shell.test.js`, `snapshot.go`, and the phone's compose: `compose.html`'s card, `compose.js`'s phone half, `web/compose.test.js`'s phone tests, `web/card.test.js`.
 Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
 
 - The phone listener (`internal/phone`, docs/phone.md "As built: steps 1
@@ -189,6 +189,8 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   moves it. A hard-wrapped plain-text body is unwrapped only on the
   phone and only when it is known not to be format=flowed
   (`textbody.go`; every byte still through `linkify`). A
+  toast (desk, phone and shell) is drawn by `toast.js` alone, its fold and
+  ring from the Undo's `until` (docs/phone-native.md "The toast folds"); the
   phone toast's Undo takes back its own entry by id, never the newest;
   a list, its sheets and the chooser aren't drawn again, nor the page
   reloaded, under a finger (`touchHolds`, `phoneReload`: a new reload on

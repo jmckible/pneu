@@ -771,6 +771,9 @@ dates all follow from the rows left).
 
 ### Undo and the toast (3a)
 
+(Since 2027-01-01 `toast.js`, a shell file the online pages share, draws
+it: docs/phone-native.md "The toast folds".)
+
 - The toast is `#status` with touch.js's `doneText`, ten seconds, its
   Undo its own entry's by id, never the newest, sent as `undo` with that
   id. Undo waits its turn behind writes still out.

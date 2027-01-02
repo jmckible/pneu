@@ -60,7 +60,7 @@ func TestPhoneShell(t *testing.T) {
 	// data-phone on the root and the body, for the tokens, data-shell on
 	// the root, which touch.js waits on, and each static icon's name, which
 	// the list and the sheets clone them by; no other data-.
-	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "send"}
+	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "send", "undo"}
 	if strings.Count(body, "data-") != 3+len(icons) || !strings.Contains(body, `<html lang="en" data-phone data-shell>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
 	}
@@ -100,6 +100,7 @@ func TestPhoneShell(t *testing.T) {
 			`<script src="/phone/app/dialog.js?v=` + files["dialog.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/attn.js?v=` + files["attn.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/resume.js?v=` + files["resume.js"].sum + `"></script>` + "\n" +
+			`<script src="/phone/app/toast.js?v=` + files["toast.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/touch.js?v=` + files["touch.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell-list.js?v=` + files["shell-list.js"].sum + `"></script>` + "\n" +
 			`<script src="/phone/app/shell-act.js?v=` + files["shell-act.js"].sum + `"></script>` + "\n" +
@@ -161,7 +162,7 @@ func TestPhoneShell(t *testing.T) {
 	if strings.Count(body, "<dialog") != 2 || strings.Count(body, "<form") != 1 || strings.Count(body, "<input") != 1 || strings.Count(body, "<button") != 8 {
 		t.Errorf("the shell's sheets:\n%s", body)
 	}
-	if strings.Count(body, "<script") != 8 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
+	if strings.Count(body, "<script") != 9 || strings.Count(body, `rel="stylesheet"`) != 3 || strings.Count(body, "apple-touch-startup-image") != 2*len(launchSizes) {
 		t.Errorf("the shell's scripts or launch images:\n%s", body)
 	}
 	// HEAD, as for any page: the headers, no body.
@@ -238,8 +239,8 @@ func TestPhoneShellAssets(t *testing.T) {
 	files := sh.files
 	const css, js = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
 	types := map[string]string{"attn.js": js, "dialog.js": js, "phone-sheets.css": css, "phone-tokens.css": css, "resume.js": js, "shell-act.js": js, "shell-list.js": js,
-		"shell.css": css, "shell.js": js, "touch.js": js, "triage.js": js}
-	shared := []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "touch.js", "triage.js"}
+		"shell.css": css, "shell.js": js, "toast.js": js, "touch.js": js, "triage.js": js}
+	shared := []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "toast.js", "touch.js", "triage.js"}
 	if !slices.Equal(slices.Sorted(maps.Keys(types)), slices.Sorted(maps.Keys(shellFiles))) || len(files) != len(types) {
 		t.Fatalf("the shell's files: %v", slices.Sorted(maps.Keys(shellFiles)))
 	}
@@ -547,7 +548,8 @@ func TestShellMarkTraced(t *testing.T) {
 			t.Errorf("the shell lacks %s", want)
 		}
 	}
-	if strings.Count(body, `pathLength="1"`) != 4 {
+	// Two marks traced, two paths each, and the toast's ring.
+	if strings.Count(body, `pathLength="1"`) != 5 {
 		t.Errorf("the shell has %d paths of length 1", strings.Count(body, `pathLength="1"`))
 	}
 }
@@ -650,7 +652,7 @@ func TestShellWorkerManifest(t *testing.T) {
 		names = append(names, strings.TrimPrefix(f.URL[:strings.IndexByte(f.URL, '?')], PhoneShellPath))
 	}
 	if !slices.Equal(names, []string{"attn.js", "dialog.js", "phone-sheets.css", "phone-tokens.css", "resume.js", "shell-act.js", "shell-list.js", "shell.css",
-		"shell.js", "touch.js", "triage.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
+		"shell.js", "toast.js", "touch.js", "triage.js"}) || !slices.Equal(names, slices.Sorted(maps.Keys(shellFiles))) {
 		t.Errorf("files %v", names)
 	}
 

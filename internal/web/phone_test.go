@@ -181,7 +181,7 @@ var (
 		"POST /accounts/{account}/pull",
 		"POST /phone/pair", "POST /phone/pair/continue", "POST /phone/pair/handoff", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
-		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
+		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/toast.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot",
 	}
 )
@@ -227,7 +227,7 @@ func TestListenerRoutes(t *testing.T) {
 	}
 	if !slices.Equal(phoneOnly, []string{"POST /phone/pair", "POST /phone/pair/continue", "POST /phone/pair/handoff", "GET /phone/pair.css", "GET /phone/pair.js", "GET /phone/icon.png", "GET /phone/launch.png",
 		"GET /phone/push/worker.js", "GET /phone/notify/state", "POST /phone/notify/subscribe", "POST /phone/notify/unsubscribe",
-		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
+		"GET /phone/app/{$}", "GET /phone/app/attn.js", "GET /phone/app/dialog.js", "GET /phone/app/phone-sheets.css", "GET /phone/app/phone-tokens.css", "GET /phone/app/resume.js", "GET /phone/app/shell-act.js", "GET /phone/app/shell-list.js", "GET /phone/app/shell.css", "GET /phone/app/shell.js", "GET /phone/app/toast.js", "GET /phone/app/touch.js", "GET /phone/app/triage.js", "GET /phone/app/app.webmanifest", "GET /phone/app/worker.js",
 		"GET /phone/checkin", "GET /phone/snapshot"}) {
 		t.Errorf("PhoneOnly routes %v", phoneOnly)
 	}

@@ -321,6 +321,8 @@ var Routes = []Route{
 		Types: map[Policy][]string{PolicyData: {"text/css", "text/plain"}}, Handler: shellAsset("shell.css")},
 	{Method: "GET", Pattern: PhoneShellPath + "shell.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Handler: shellAsset("shell.js")},
+	{Method: "GET", Pattern: PhoneShellPath + "toast.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
+		Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Handler: shellAsset("toast.js")},
 	{Method: "GET", Pattern: PhoneShellPath + "touch.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,
 		Types: map[Policy][]string{PolicyData: {"text/javascript", "text/plain"}}, Handler: shellAsset("touch.js")},
 	{Method: "GET", Pattern: PhoneShellPath + "triage.js", PhoneOnly: true, Versioned: true, Cache: CacheNoStore,

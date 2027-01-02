@@ -963,7 +963,7 @@ left a choice:
   docs/phone-native.md "Ruled"), and the icon of the larger
   part. The busy word follows the plan (`Trashing all…`, `Archiving
   all…`, `Clearing…`); the result names each action's count
-  (`Trashed 18 threads · archived 5 threads`), and the undo `Undid
+  (`Trashed 18 · archived 5`), and the undo `Undid
   trash all`, `Undid archive all` or `Undid trash and archive`.
 - **The undo group.** Each part carries its `action`; a part stored
   before has none and reads as an archive, so a stack left in a tab

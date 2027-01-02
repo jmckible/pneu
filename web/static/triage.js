@@ -780,11 +780,11 @@
     results.forEach(function (r) { var a = actOf(r); if (acts.indexOf(a) < 0) acts.push(a); });
     var of = function (o, a) { return results.filter(function (r) { return r.outcome === o && actOf(r) === a; }); };
     var others = results.some(function (r) { return r.outcome !== 'done'; });
-    var out = [];
+    var out = [], bare = !others && acts.length > 1; // a clean split fits a phone's toast by its counts alone
     acts.forEach(function (a) {
       var d = of('done', a), n = 0;
       d.forEach(function (x) { n += x.threads; });
-      if (d.length) out.push(SWEEP_WORDS[a].past + ' ' + threads(n) + (others ? ' in ' + accountsOf(d) : ''));
+      if (d.length) out.push(SWEEP_WORDS[a].past + ' ' + (bare ? n : threads(n)) + (others ? ' in ' + accountsOf(d) : ''));
     });
     acts.forEach(function (a) { var u = of('unchanged', a); if (u.length) out.push('nothing to ' + SWEEP_WORDS[a].verb + ' in ' + accountsOf(u)); });
     acts.forEach(function (a) { var f = of('failed', a); if (f.length) out.push('not ' + SWEEP_WORDS[a].past + ' in ' + whys(f)); });

@@ -188,7 +188,7 @@
   // Every file shell-act.js stands on as well: with one that didn't load
   // the launch is left to the static fallback, which still has its link.
   var shared = window.Pneu || {}, tri = shared.triage;
-  if (!list || !actions || !['triage', 'dialog', 'attn', 'resume', 'touch'].every(function (n) { return !!shared[n]; })) return;
+  if (!list || !actions || !['triage', 'dialog', 'attn', 'resume', 'toast', 'touch'].every(function (n) { return !!shared[n]; })) return;
 
   function admitted() {
     if (navigator.standalone !== true) return false;

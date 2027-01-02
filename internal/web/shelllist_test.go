@@ -197,9 +197,6 @@ func TestShellTextOnly(t *testing.T) {
 		},
 		"shell-act.js": {
 			"page.els.status.setAttribute('class', '')",
-			"msg.setAttribute('class', 'msg')",
-			"b.setAttribute('type', 'button')",
-			"b.setAttribute('class', 'undo')",
 			"page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show')",
 			"b.setAttribute('type', 'button')",
 			"b.setAttribute('class', 'acts')",
@@ -299,13 +296,30 @@ func TestShellTextOnly(t *testing.T) {
 	if strings.Count(string(raw), "strokeDashoffset") != 1 || !strings.Contains(string(raw), "el.style.strokeDashoffset = now === 100 ? '' : String(now / 100);") {
 		t.Error("touch.js draws the mark another way")
 	}
-	// shell-act.js makes a span and two buttons of its own, and its
-	// words go in as text.
+	// shell-act.js makes one button of its own, a row's Actions, and
+	// draws no words itself.
 	raw, _ = webStatic("shell-act.js")
 	src := string(raw)
-	if strings.Count(src, "createElement(") != 3 || strings.Count(src, "createElement('span')") != 1 || strings.Count(src, "createElement('button')") != 2 ||
-		strings.Count(src, ".textContent = ") != 2 {
+	if strings.Count(src, "createElement(") != 1 || strings.Count(src, "createElement('button')") != 1 ||
+		strings.Contains(src, ".textContent = ") {
 		t.Error("shell-act.js makes other elements")
+	}
+	// The toast's words, which may be mail's (a subject), are toast.js's to
+	// draw: as text alone, in elements el makes of a literal tag.
+	raw, _ = webStatic("toast.js")
+	src = string(raw)
+	for _, sink := range sinks {
+		if sink != ".className" && strings.Contains(src, sink) {
+			t.Errorf("toast.js says %q", sink)
+		}
+	}
+	if strings.Count(src, "createElement(") != 1 || strings.Count(src, ".textContent = ") != 1 || !strings.Contains(src, "if (text) e.textContent = text;") {
+		t.Error("toast.js draws its words another way")
+	}
+	for _, m := range regexp.MustCompile(`\bel\(([^,)]*)`).FindAllStringSubmatch(src, -1) {
+		if !slices.Contains([]string{"tag", "'span'", "'button'", "'kbd'"}, m[1]) {
+			t.Errorf("toast.js makes %s", m[1])
+		}
 	}
 	raw, _ = webStatic("shell-list.js")
 	src = string(raw)

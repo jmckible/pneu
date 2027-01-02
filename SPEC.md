@@ -207,8 +207,16 @@ them here if they're wrong.
   label); the key footer and the `?` overlay render keys in accent too.
 - **Actions in index views** act on the selection if any, else the cursor row.
   After an action the cursor stays put (next row slides into it). *default*
-- **Undo.** Every destructive action shows a one-line toast with `z` to undo
-  until the debounced push fires. *default* An attention correction is on
+- **Undo.** Every destructive action shows a toast with `z` to undo
+  until the debounced push fires. *default* It is the action's icon in a
+  ring, one word (`Archived`) and Undo; the ring is the time left. Once
+  read (1.5s, a sweep's split 4s) it folds into the ring alone, now a
+  counterclockwise arrow with `z` inside, which still undoes until it has
+  run out (8s on the desk, 10 on the phone). Only a toast with an Undo
+  folds: a failure, or a sweep that partly failed, keeps its words. One
+  carried to the next page comes as it would be by then. With Reduce
+  Motion nothing moves but the ring still runs out. The phone draws no
+  subject, and a screen reader hears it. An attention correction is on
   the same stack: `z` puts the verdicts (or the rule) back and fetches
   the list again (the row comes back if it still belongs there), and
   when something newer has changed them since, leaves that and says so
@@ -290,8 +298,7 @@ them here if they're wrong.
   collapses out (width and opacity, 360ms); `?` always stays. The counts
   are this browser's (localStorage); when any hint has gone, the `?`
   overlay ends with a button that brings them all back.
-  On the right, the status line (flashes, the undo hint and its button)
-  while it says something. The bar runs under the tube too. Where the
+  The toast (Undo, above) floats just over its right end. The bar runs under the tube too. Where the
   list is in time is the pager row's (Index views), never the key bar's.
 - **Sync state.** The mark says how current the view is: at rest when
   fresh, breathing (opacity and scale, 1.4s) while checking, and in
@@ -419,7 +426,7 @@ them here if they're wrong.
   its writes are in flight the event waits for them, and one never
   applied reconciles like any other. `from` saves a refresh, nothing more.
   An undo whose thread another window wrote since says so in its toast,
-  `changed elsewhere · z undoes yours anyway`; z still undoes yours (last
+  `Changed elsewhere · z undoes yours anyway`; z still undoes yours (last
   writer wins).
 - **Theme.** Everything references a CSS variable; nothing hardcodes a color.
   Verify against three Omarchy themes (one light) before merge. *default*
@@ -555,12 +562,11 @@ attention Later and Noise. Same template, different query. Paginated
   more than one undo can take back. A part behaves as an ordinary trash
   or archive does on `locked` (the one retry the server asked for, which
   wrote nothing), and is never sent again after a failed or uncertain
-  write. The toast says the split (`Trashed 18 threads · archived 5
-  threads`) and, a write at a time, only what is known: done; nothing
+  write. The toast says the split (`Trashed 18 · archived 5`) and, a write at a time, only what is known: done; nothing
   to do; not done, and why (refused, nothing written); or may have been
   done (no answer, or the server couldn't say). One that succeeded stays
-  with its undo, and nothing is retried by itself. On the desk the line
-  wraps, a few lines at most, its Undo first. While it runs, a second
+  with its undo, and nothing is retried by itself. On the desk a long
+  line wraps, its Undo beside it. While it runs, a second
   `A` or tap, the triage keys, the chooser and undo say `Trashing all…`,
   `Archiving all…` or `Clearing…` and do nothing, and a held `A` never
   starts another. However it ends, the page fetches its list again in

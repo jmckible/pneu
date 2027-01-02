@@ -1043,3 +1043,29 @@ image's ground, after the icon is deleted and added again. The swipe by
 the mail: whether red against the accent is told apart at a glance in
 both appearances and in daylight, and how often the row's guess is the
 wrong one of the two.
+
+## The toast folds (ruled 2027-01-01)
+
+Jordan found the toast dull, and on the phone too wordy. It is now the
+action's icon in a ring, one word and Undo, and 1.5s later it folds
+toward its Undo into the ring alone: an arrow back whose tail is the time
+left. The same on the desk, with `z` in the ring.
+
+- **One drawing.** `web/static/toast.js` draws it for the desk, the
+  phone's pages and the shell; app.js and shell-act.js say what it says
+  and when it goes. Its icons are clones of the page's `phone-icon-set`
+  (the ring is `undo-ring` in it), and its words go in as text.
+- **Nothing new is kept.** Whether it is folded, and how much ring is
+  left, come from the Undo's `until`, so a toast handed to the next page,
+  or a page brought back, shows what it would have by then. The state is
+  `data-folded` on `#status`; its class stays `show` or `show error`.
+- **Folded it is still the button**: the whole of it, 48px on the phone
+  and 36 on the desk, and named Undo.
+- **The ring isn't Reply.** It turns counterclockwise, nearly closed, and
+  its arrowhead comes only as it folds. Later's icon in it is the clock's
+  hands alone.
+- **A sweep fills the ring** a write at a time, or turns it when there is
+  only one, then says its split for 4s and folds. Partly failed, it stays
+  open.
+- **The subject** is in the toast for a screen reader alone (`sr-only`).
+- Sending and sync keep their own notices, by choice.

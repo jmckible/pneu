@@ -683,8 +683,8 @@ test('sweepButton: one way says it; two say Clear and the split', () => {
 test('sweepLine and sweepUndoLine: Trash and Archive each named', () => {
   const done = (account, action, threads) => ({ account, action, outcome: 'done', threads });
   assert.equal(T.sweepLine([done('personal', 'trash', 18)]), 'Trashed 18 threads');
-  assert.equal(T.sweepLine([done('personal', 'trash', 18), done('personal', 'archive', 5)]), 'Trashed 18 threads \u00b7 archived 5 threads');
-  assert.equal(T.sweepLine([done('personal', 'trash', 3), done('work', 'trash', 1), done('work', 'archive', 2)]), 'Trashed 4 threads \u00b7 archived 2 threads');
+  assert.equal(T.sweepLine([done('personal', 'trash', 18), done('personal', 'archive', 5)]), 'Trashed 18 \u00b7 archived 5');
+  assert.equal(T.sweepLine([done('personal', 'trash', 3), done('work', 'trash', 1), done('work', 'archive', 2)]), 'Trashed 4 \u00b7 archived 2');
   assert.equal(T.sweepLine([done('personal', 'trash', 3), { account: 'personal', action: 'archive', outcome: 'failed', why: 'locked' }]),
     'Trashed 3 threads in personal \u00b7 not archived in personal: locked');
   assert.equal(T.sweepLine([{ account: 'work', action: 'trash', outcome: 'unknown' }, { account: 'work', action: 'archive', outcome: 'unchanged' }]),

@@ -8,7 +8,8 @@
 // once shell.js retires every answer, timer and event is dropped.
 //
 // The sheet, the chooser, the words and the stream's rules are the online
-// pages' own files: touch.js, attn.js, dialog.js, triage.js, resume.js.
+// pages' own files: toast.js, touch.js, attn.js, dialog.js, triage.js,
+// resume.js.
 // Mail reaches the page only as text (TestShellTextOnly). sessionStorage
 // holds only the keys the online pages share, and nothing of mail's words
 // goes into them from here.
@@ -113,7 +114,7 @@ var pneuAct = (function () {
   // syncing() or look() says has changed; erasing(target), a tap in the
   // views sheet was its Erase row's or its question's, and was done.
   function start(page) {
-    var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume;
+    var tri = window.Pneu.triage, touch = window.Pneu.touch, attn = window.Pneu.attn, resume = window.Pneu.resume, drawn = window.Pneu.toast;
     var dead = false;
 
     // ---- storage -------------------------------------------------------------
@@ -141,7 +142,7 @@ var pneuAct = (function () {
     // ---- the toast --------------------------------------------------------------
 
     // toast is the Undo showing, {id, until}, or null. said is the toast
-    // showing, {bare, kind, ends}: bare its words without mail's, '' when
+    // showing, {bare, kind, ends, ico}: bare its words without mail's, '' when
     // it has none to show. muted: an Erase has begun, and bare is all that
     // shows.
     var toast = null, hide = 0, said = null, muted = false;
@@ -151,33 +152,29 @@ var pneuAct = (function () {
       said = null;
       page.els.status.setAttribute('class', '');
     }
-    function flash(text, kind, undoable, ms, bare) {
+    // ico is the action's, for the ring; the toast draws bare alone where
+    // text begins with it, and folds into its Undo (toast.js).
+    function flash(text, kind, undoable, ms, bare, ico) {
       if (dead) return;
       if (bare === undefined) bare = text;
       if (muted) text = bare;
       if (!text) return;
+      var up = !!said;
       clearTimeout(hide);
       toast = undoable || null;
       ms = ms > 0 ? ms : toast ? UNDO_MS : kind === 'error' ? ERROR_MS : SAID_MS;
-      said = { bare: bare, kind: kind, ends: Date.now() + ms };
-      var msg = document.createElement('span');
-      msg.setAttribute('class', 'msg');
-      msg.textContent = text;
-      var parts = [msg];
+      said = { bare: bare, kind: kind, ends: Date.now() + ms, ico: ico || '' };
+      var btn = null;
       if (toast) {
-        var mine = toast, b = document.createElement('button');
-        b.setAttribute('type', 'button');
-        b.setAttribute('class', 'undo');
-        b.textContent = 'Undo';
-        b.addEventListener('click', function () {
+        var mine = toast;
+        btn = { label: 'Undo', until: mine.until, total: UNDO_MS, hold: !ico ? 0 : text === bare ? drawn.READ_MS : drawn.HOLD_MS, run: function () {
           if (toast !== mine) return;
           quiet();
           if (Date.now() >= mine.until) flash('Too late to undo');
           else undo(mine.id);
-        });
-        parts.push(b);
+        } };
       }
-      page.els.status.replaceChildren.apply(page.els.status, parts);
+      drawn.show(page.els.status, { text: text, short: bare, ico: ico, undo: btn }, up);
       page.els.status.setAttribute('class', kind === 'error' ? 'show error' : 'show');
       hide = setTimeout(quiet, ms);
     }
@@ -195,7 +192,7 @@ var pneuAct = (function () {
       }), Date.now());
       if (!v) return;
       var e = v.undo && tri.take(loadStack(), v.undo.id).entry;
-      flash(v.text, v.kind, e && e.sweep ? null : v.undo, v.ms, !e ? '' : e.action === 'attention' || e.action === 'rule' ? v.text : tri.label(e.action));
+      flash(v.text, v.kind, e && e.sweep ? null : v.undo, v.ms, !e ? '' : e.action === 'attention' || e.action === 'rule' ? v.text : tri.label(e.action), e ? drawn.iconOf(e.action) : '');
     }
 
     // carry hands the Undo showing to the document a reload brings, in the
@@ -329,8 +326,8 @@ var pneuAct = (function () {
     // is what its entry keeps of the row as the server had it when the
     // write was sent (page.was). what names the action in a failure's
     // words, words(resp, subject) is a success's, with the row's subject
-    // or with none.
-    function write(url, body, row, prev, mark, what, words) {
+    // or with none; ico its toast's icon.
+    function write(url, body, row, prev, mark, what, words, ico) {
       var sentOn = page.was(row);
       stir(row.account, row.thread);
       enqueue(function () {
@@ -345,7 +342,7 @@ var pneuAct = (function () {
             return;
           }
           applied(a.data);
-          flash(words(a.data, row.subject), '', undoFor(remember(a.data, row, before, mark)), 0, words(a.data, ''));
+          flash(words(a.data, row.subject), '', undoFor(remember(a.data, row, before, mark)), 0, words(a.data, ''), ico);
         });
       });
       if (mark) page.mark(mark);
@@ -438,14 +435,14 @@ var pneuAct = (function () {
       var args = tri.tagArgs(act, { account: row.account, threadIds: encoded(row.ids.concat(row.rest)), msgids: encoded(row.ids) }, 'row', true);
       if (args.refuse) { flash(args.refuse, 'error'); return false; }
       write('/tag', tri.body(act, args), row, function (r) { return { unread: r.unread, flagged: r.flagged }; }, markOf(row, act), tri.verb(act),
-        function (resp, subject) { return touch.doneText(tri.label(act), subject); });
+        function (resp, subject) { return touch.doneText(tri.label(act), subject); }, drawn.iconOf(act));
       return true;
     }
 
     // relevel is this thread's own level, the chooser's and a swipe right's.
     function relevel(row, ids, level) {
       write('/attention', attn.body(row.account, ids, level), row, function (r) { return { attn: r.attn, by: r.by }; },
-        attn.leaves('inbox', level) ? markOf(row, 'attention') : null, 'Attention', function (resp) { return attn.doneText(resp); });
+        attn.leaves('inbox', level) ? markOf(row, 'attention') : null, 'Attention', function (resp) { return attn.doneText(resp); }, drawn.levelIcon(level));
       return true;
     }
 
@@ -464,7 +461,7 @@ var pneuAct = (function () {
           var b = new URLSearchParams();
           b.set('token', p.token);
           b.set('level', level);
-          write('/attention/rule', b.toString(), row, function () { return null; }, null, 'Making the rule', function (resp) { return attn.doneText(resp, p); });
+          write('/attention/rule', b.toString(), row, function () { return null; }, null, 'Making the rule', function (resp) { return attn.doneText(resp, p); }, drawn.levelIcon(level));
         },
         flash: flash,
         onClose: page.ease,
@@ -913,7 +910,7 @@ var pneuAct = (function () {
         if (sheet) sheet.open.close();
         attn.cancel();
         if (said && !said.bare) quiet();
-        if (said) flash(said.bare, said.kind, toast, Math.max(1, said.ends - Date.now()));
+        if (said) flash(said.bare, said.kind, toast, Math.max(1, said.ends - Date.now()), said.bare, said.ico);
       },
       back: function () {
         if (dead || !stream) return;

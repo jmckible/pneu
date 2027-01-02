@@ -38,7 +38,7 @@ function page(kept = {}, { state = null, phone = true, at = THREAD, app = false 
   P.head = () => Promise.resolve(true);
   // What phoneLeft stands on besides: the write's entry is u1.
   const rest = { GONE_MS: 1000, NEXT_MS: 2000, T: { root }, slow: null, advancing: false, leaving: true, searchFrom: null, pageUndos: { u1: {} }, statusUndo: { id: 'u1', until: NOW + 10000 },
-    document: { get visibilityState() { return P.hidden ? 'hidden' : 'visible'; } }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), touchHolds: () => P.held, touchReleased() { P.released++; },
+    document: { get visibilityState() { return P.hidden ? 'hidden' : 'visible'; } }, setTimeout: (f) => { P.timers.push(f); }, setPrimary() {}, subjectOf: () => '', done() {}, undoAction: () => ({}), doneMore: () => ({}), touchHolds: () => P.held, touchReleased() { P.released++; },
     keptUndo: () => true, flashLater: () => true, headOK: (u, ms) => P.head(u, ms) };
   const window = { sessionStorage: { getItem: (k) => tab.get(k) ?? null, setItem: (k, v) => tab.set(k, v), removeItem: (k) => tab.delete(k) } };
   const f = vm.runInThisContext('(function (window, navigator, history, location, tri, touch, Date, split, L, FROM_KEY, VIEW_KEY, ' + Object.keys(rest).join(', ') + ') {\n' + cut +

@@ -21,7 +21,7 @@ const SRC = fs.readFileSync(path.join(__dirname, 'static/shell.js'), 'utf8');
 const LIST_SRC = fs.readFileSync(path.join(__dirname, 'static/shell-list.js'), 'utf8');
 const ACT_SRC = fs.readFileSync(path.join(__dirname, 'static/shell-act.js'), 'utf8');
 // The online pages' files the shell links too, in shell.html's order.
-const SHARED = ['triage.js', 'dialog.js', 'attn.js', 'resume.js', 'touch.js'];
+const SHARED = ['triage.js', 'dialog.js', 'attn.js', 'resume.js', 'toast.js', 'touch.js'];
 const SHARED_SRC = Object.fromEntries(SHARED.map((n) => [n, fs.readFileSync(path.join(__dirname, 'static', n), 'utf8')]));
 const N = S.SHELL_NUMBER;
 const M = 'a1b2c3d4e5f60718.3';
@@ -735,6 +735,7 @@ const ATTRS = {
   'data-empty': (v) => v === '',
   'data-unread': (v) => v === '',
   'data-leaving': (v) => v === '',
+  'data-folded': (v) => v === '',
   'data-swipe': (v) => ['on', 'past', 'back', 'gone'].includes(v),
   'data-act': (v) => ['archive', 'trash', 'later'].includes(v),
   'data-way': (v) => v === 'right',
@@ -1538,9 +1539,9 @@ function launch(st, opts = {}) {
   L.toast = () => {
     const s = byId.status;
     if (!(s.getAttribute('class') || '').startsWith('show')) return null;
-    return (s.getAttribute('class') === 'show error' ? '! ' : '') + s.children.map((c) => c.textContent).join(' | ');
+    return (s.getAttribute('class') === 'show error' ? '! ' : '') + s.children.map((c) => c.textContent).filter(Boolean).join(' | ');
   };
-  L.undo = () => byId.status.children[1].click();
+  L.undo = () => byId.status.children.find((c) => c.is('button.undo')).click();
   L.stream = () => L.streams[L.streams.length - 1];
   L.hello = () => L.stream().say('hello', { epoch: 'e1', gen: 1, accounts: [] });
   L.posts = () => L.fetches.filter((f) => f.init.method === 'POST').map((f) => f.url + ' ' + decodeURIComponent(f.init.body));
@@ -4235,6 +4236,47 @@ test('the toast\'s Undo is its own entry\'s, stays ten seconds, and works with t
   assert.deepEqual(L.subjects(), ALL);
 });
 
+test('a toast folds into its Undo once read, and nothing else folds', async () => {
+  const folded = (L) => L.byId.status.hasAttribute('data-folded');
+  let st = acting();
+  let L = await launched(st);
+  await L.act(DINNER, 'Archive');
+  await flush();
+  // What is drawn is the action's word; the subject is a screen reader's.
+  const msg = L.byId.status.children.find((c) => c.is('.msg'));
+  assert.deepEqual([msg.text, msg.children.map((c) => [c.className, c.textContent])], ['Archived', [['sr-only', ': ' + DINNER]]]);
+  await advance(st, 1499);
+  assert.equal(folded(L), false);
+  await advance(st, 1);
+  assert.equal(folded(L), true);
+  // Folded it is still the whole ten seconds' Undo.
+  await advance(st, 8499);
+  assert.equal(L.toast(), 'Archived: Dinner Friday? | Undo');
+  L.undo();
+  await flush();
+  assert.deepEqual([L.toast(), folded(L)], ['Undid archive', false]);
+  await advance(st, 3999);
+  assert.deepEqual([L.toast(), folded(L)], ['Undid archive', false]);
+
+  // A refusal keeps its words.
+  st = acting();
+  L = await launched(st);
+  st.hooks.post = () => answer(500, 'application/json', JSON.stringify({ error: 'notmuch failed' }));
+  await L.act(DINNER, 'Archive');
+  await flush();
+  await advance(st, 5000);
+  assert.deepEqual([L.toast(), folded(L)], ['! Archive failed: notmuch failed', false]);
+
+  // One another page showed for a while comes as it would be by now.
+  for (const [left, want] of [[9000, false], [8500, true], [3000, true]]) {
+    st = acting();
+    st.session.set('pneu:undo', JSON.stringify([{ id: 'ab9', account: 'personal', thread: '0000000000000a1b', at: NOW, action: 'archive' }]));
+    st.session.set('pneu:flash', JSON.stringify({ text: 'Archived: ' + DINNER, at: NOW, kind: '', undo: { id: 'ab9', until: NOW + left } }));
+    L = await launched(st);
+    assert.deepEqual([L.toast(), folded(L)], ['Archived: Dinner Friday? | Undo', want], String(left));
+  }
+});
+
 test('a toast in hand is shown on load and on a return with the time it has left, and its Undo works', async () => {
   const st = acting();
   const id = (() => { const a = JSON.parse(st.apply('/tag', new URLSearchParams({ action: 'archive', account: 'personal', ids: 'a1%40x.example' })).body); return a.id; })();
@@ -4576,7 +4618,7 @@ test('an Erase keeps what was asked for before it, and its Undo, and from its ta
   assert.equal(sent(L).length, 1);
   const said = [];
   const set = L.byId.status.replaceChildren;
-  L.byId.status.replaceChildren = function (...a) { set.apply(this, a); said.push(a[0].textContent); };
+  L.byId.status.replaceChildren = function (...a) { set.apply(this, a); said.push(a.map((c) => c.textContent).find(Boolean)); };
   await write.go();
   assert.deepEqual(said, ['Archived', 'Starred']);
   assert.equal(L.toast(), 'Starred | Undo');
@@ -5492,7 +5534,7 @@ test('the Undo of a toast since replaced does nothing, nor one with no entry, no
   let L = await launched(st);
   await L.act(DINNER, 'Archive');
   await advance(st, 200);
-  const old = L.byId.status.children[1];
+  const old = L.byId.status.children.find((c) => c.is('button.undo'));
   await L.act(BUILD, 'Star');
   await flush();
   const n = sent(L).length;
@@ -5576,10 +5618,10 @@ test('the pick looks again at whether the row may act', () => {
   const T = require('./static/triage.js'), R = require('./static/resume.js');
   const row = goodDoc().rows[0], li = { getAttribute: () => null };
   let state, stands, open, asked, hold, words;
-  const status = { setAttribute() {}, replaceChildren(msg) { words = msg.textContent; } };
+  const status = { setAttribute() {} };
   const was = { window: globalThis.window, document: globalThis.document };
   globalThis.document = { createElement: () => ({ setAttribute() {}, addEventListener() {} }) };
-  globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
+  globalThis.window = { addEventListener() {}, Pneu: { triage: T, resume: R, attn: {}, toast: { iconOf: () => '', show(box, o) { words = o.text; } }, touch: { ...touchJS, pulling: () => ({ end() {}, far: () => 0, popped: () => false }),
     swiping(_, sel, f) { hold = f; return { on: () => false, cancel() {}, away() {} }; }, dialing: () => ({ on: () => false, cancel() {} }), armed() {}, rowActions: () => [], sheet(o) { open = o; return { close() {} }; }, active: () => false,
   } } };
   try {
@@ -8928,7 +8970,7 @@ test('the last row cleared by a write here draws the empty mark; a load or a ref
   await advance(st, 200);
   assert.deepEqual([L.byId.list.hasAttribute('data-empty'), L.motion()], [true, 'draw']);
   // Undone, the row is back and the mark is the faint one again.
-  key(L.byId.status.children[1]);
+  key(L.byId.status.children.find((c) => c.is('button.undo')));
   await advance(st, 1000);
   assert.deepEqual([L.subjects(), L.motion()], [[DINNER], null]);
   // A write that leaves the row draws nothing.

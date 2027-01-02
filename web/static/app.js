@@ -1945,26 +1945,29 @@
   var statusText = '';
   // statusUndo: the phone's toast's undo, {id, until}, while it shows one.
   var statusUndo = null;
+  var statusMore = null; // what flash was given to draw it with (flashLater)
+  var toast = Pneu.toast;
 
   // carryFlash hands a visible status line to the page about to load; the
   // phone's undo goes with it, for the time it has left.
   function carryFlash() {
     if (!statusEl || !statusEl.classList.contains('show')) return;
-    // The phone's text without its button's label; the desk's as it was.
-    if (touch) flashLater(statusText, statusAt, statusKind, statusUndo);
-    else flashLater(statusEl.textContent, statusAt, statusKind);
+    flashLater(statusText, statusAt, statusKind, statusUndo, statusMore);
   }
 
-  // flash shows text on the status line for its kind's time, or ms. wrap
-  // (the desk's, for a line that may name several accounts) lifts it off
-  // the key bar and wraps it, its button first, where nothing cuts it.
-  function flash(text, kind, action, ms, wrap) {
+  // flash shows text on the status line for its kind's time, or ms. more
+  // is how the toast is drawn (toast.js show): short, the words of text it
+  // draws; ico; hold, how long until it folds into its Undo, never with
+  // none; busy, which stays until something else is said.
+  function flash(text, kind, action, ms, more) {
     // Link hints own the line while up; anything else that writes it ends
     // them first, so Enter is never armed for a destination not shown.
     if (Pneu.actions && Pneu.actions.yieldStatus) Pneu.actions.yieldStatus();
     undoShown = false;
     statusUndo = null;
     statusText = text;
+    statusMore = more || null;
+    more = more || {};
     if (!statusEl) {
       statusEl = document.createElement('div');
       statusEl.id = 'status';
@@ -1972,32 +1975,31 @@
       statusEl.setAttribute('aria-live', 'polite');
       document.body.appendChild(statusEl);
     }
-    // The phone's text is an element of its own, which its toast clamps
-    // to two lines beside an Undo that always shows (app.css #status).
-    if (phone) {
-      var msg = document.createElement('span');
-      msg.className = 'msg';
-      msg.textContent = text;
-      statusEl.replaceChildren(msg);
-    } else statusEl.textContent = text;
-    // An undoable action gets a button beside the text (the z hint stays for
-    // keyboard users); the flash lasts longer so the click has a target.
+    var up = statusEl.classList.contains('show') && !statusEl.classList.contains('hint');
+    var total = phone ? PHONE_UNDO_MS : DESK_UNDO_MS;
+    ms = ms > 0 ? ms : kind === 'error' ? 6000 : action ? total : 4000;
+    var btn = null;
     if (action && action.label) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'undo';
-      btn.textContent = action.label;
-      btn.addEventListener('click', function () { statusEl.className = ''; action.run(); });
-      if (wrap) statusEl.insertBefore(btn, statusEl.firstChild);
-      else statusEl.appendChild(btn);
-      if (action.undo) statusUndo = action.undo;
+      btn = { label: action.label, key: action.key, run: function () { statusEl.className = ''; action.run(); } };
+      if (action.undo) {
+        statusUndo = action.undo;
+        btn.until = action.undo.until;
+        btn.total = total;
+        btn.hold = kind ? 0 : more.hold;
+      }
     }
-    statusEl.className = 'show' + (kind ? ' ' + kind : '') + (wrap ? ' wrap' : '');
+    toast.show(statusEl, { text: text, short: more.short, ico: more.ico, undo: btn, busy: more.busy }, up);
+    statusEl.className = 'show' + (kind ? ' ' + kind : '');
     statusAt = Date.now();
     statusKind = kind;
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(function () { statusEl.className = ''; statusUndo = null; },
-      ms > 0 ? ms : kind === 'error' ? 6000 : action ? (phone ? PHONE_UNDO_MS : 8000) : 4000);
+    if (more.busy === undefined) statusTimer = setTimeout(hideFlash, ms);
+  }
+
+  function hideFlash() {
+    clearTimeout(statusTimer);
+    if (statusEl) statusEl.className = '';
+    statusUndo = null;
   }
 
   Pneu.flash = flash; // compose.js: "Draft restored"
@@ -2012,6 +2014,8 @@
       if (statusEl.classList.contains('hint')) { statusEl.className = ''; statusEl.replaceChildren(); }
       return;
     }
+    toast.clear();
+    statusEl.removeAttribute('data-folded');
     statusEl.replaceChildren(node);
     statusEl.className = 'show hint';
     statusKind = '';
@@ -2019,16 +2023,14 @@
 
   var undoShown = false; // the line shows an undo toast (done)
 
-  // undoHint: the desk's toast names z; the phone has the button alone.
-  function undoHint(undoable) { return undoable && !touch ? ' · z to undo' : ''; }
-
-  // undoAction is a toast's Undo. The desk's is z's, the newest entry.
+  // undoAction is a toast's Undo. The desk's is z's, the newest entry, and
+  // names the key; its until is the toast's end alone, since z has none.
   // The phone's undoes the entry id names and nothing else, until its
   // time is up (until, ms since the epoch: it may be carried to another
   // page): a later action, finished first, is never what it takes back.
   function undoAction(id, until) {
-    if (!touch) return { label: 'Undo', run: undo };
-    until = until || Date.now() + PHONE_UNDO_MS;
+    until = until || Date.now() + (phone ? PHONE_UNDO_MS : DESK_UNDO_MS);
+    if (!touch) return { label: 'Undo', key: 'z', undo: { id: id, until: until }, run: undo };
     return {
       label: 'Undo',
       undo: { id: id, until: until },
@@ -2039,12 +2041,16 @@
     };
   }
 
-  // done says action was done. The phone's toast names what it was done
-  // to (subject) and has no keys to mention: a tap anywhere on it undoes.
+  // doneMore is how the toast after action is drawn: the action's word and
+  // icon, folding once read.
+  function doneMore(action) { return { short: tri.label(action), ico: toast.iconOf(action), hold: toast.HOLD_MS }; }
+
+  // done says action was done. The phone's toast says to a screen reader
+  // what it was done to (subject), and a tap anywhere on it undoes.
   // undoable is remember's answer: the entry's id, or ''.
   function done(action, undoable, subject) {
-    var text = touch ? touch.doneText(tri.label(action), subject) : tri.label(action) + undoHint(undoable);
-    flash(text, '', undoable ? undoAction(undoable) : null);
+    var text = touch ? touch.doneText(tri.label(action), subject) : tri.label(action);
+    flash(text, '', undoable ? undoAction(undoable) : null, 0, doneMore(action));
     undoShown = undoable;
     stripSync();
   }
@@ -2054,13 +2060,13 @@
   // The phone's names the entry its toast showed.
   function undoConflict(id, until) {
     if (!touch) {
-      flash('changed elsewhere · z undoes yours anyway', '', { label: 'Undo', run: undo });
+      flash('Changed elsewhere · z undoes yours anyway', '', { label: 'Undo', run: undo });
       undoShown = true;
       return;
     }
     // The phone's keeps its own deadline: what is left of it, or gone.
     var left = until - Date.now();
-    if (!(left > 0)) { if (statusEl) statusEl.className = ''; statusUndo = null; return; }
+    if (!(left > 0)) { hideFlash(); return; }
     flash('Changed elsewhere · Undo takes yours back anyway', '', undoAction(id, until), left);
     undoShown = id;
   }
@@ -2106,13 +2112,14 @@
     if (L.root && L.root.dataset.view === 'starred') reloadWhenQuiet();
   }
 
-  // flashLater hands text to the next page's status line; undo (the
-  // phone's, whose toast is its only undo: {id, until}) puts that Undo on
-  // it there, for the time it has left.
+  // flashLater hands text to the next page's status line; undo ({id,
+  // until}) puts that Undo on it there, for the time it has left, and more
+  // (flash) is how it is drawn: folded by then, if it would be.
   // It answers whether the tab kept it.
-  function flashLater(text, at, kind, undo) {
+  function flashLater(text, at, kind, undo, more) {
     var v = { text: text, at: at || Date.now(), kind: kind };
     if (undo) v.undo = { id: undo.id, until: undo.until };
+    if (more) { v.short = more.short; v.ico = more.ico; v.hold = more.hold; }
     var json = JSON.stringify(v);
     return storage(function (s) { s.setItem(FLASH_KEY, json); return s.getItem(FLASH_KEY) === json; }) === true;
   }
@@ -2121,15 +2128,16 @@
     var v = storage(function (s) { var x = s.getItem(FLASH_KEY); s.removeItem(FLASH_KEY); return x; });
     try { v = JSON.parse(v); } catch (e) { return; }
     if (!v || typeof v.text !== 'string') return;
-    var u = touch && v.undo, left = 0;
+    var more = { short: typeof v.short === 'string' ? v.short : '', ico: typeof v.ico === 'string' ? v.ico : '', hold: v.hold > 0 ? v.hold : 0 };
+    var u = v.undo, left = 0;
     if (u && typeof u.id === 'string' && /^[0-9a-f]{1,64}$/.test(u.id) && typeof u.until === 'number') left = u.until - Date.now();
     if (left > 0) {
-      flash(v.text, v.kind, undoAction(u.id, u.until), left);
+      flash(v.text, v.kind, undoAction(u.id, u.until), left, more);
       undoShown = u.id;
       return;
     }
     if (u || !(Date.now() - v.at < 4000)) return; // an undo whose time is up says nothing
-    flash(v.text, v.kind);
+    flash(v.text, v.kind, null, 0, more);
   }
 
   // ---- list triage --------------------------------------------------------
@@ -2409,8 +2417,18 @@
   // so nothing acts on a row it is taking.
   var sweeping = false;
   var sweepBusy = '';
+  var sweepDone = 0, sweepOf = 0, sweepIco = ''; // the writes answered, of how many
+  // sweepShow says a sweep is running, until something else is said: the
+  // ring fills a write at a time, or turns when there is only one.
+  function sweepShow() {
+    flash(sweepBusy, '', null, 0, { ico: sweepIco, busy: sweepOf > 1 ? sweepDone / sweepOf : -1 });
+  }
+  function sweepStep() {
+    sweepDone++;
+    if (sweepOf > 1 && statusText === sweepBusy) toast.fill(sweepDone / sweepOf);
+  }
   function sweepHolds() {
-    if (sweeping) flash(sweepBusy);
+    if (sweeping) sweepShow();
     return sweeping;
   }
 
@@ -2446,11 +2464,12 @@
   }
 
   // sweepSaid puts a sweep's or its undo's outcome on the status line,
-  // with the Undo of the group id when there is one. On the desk it may
-  // name several accounts, so it wraps (flash).
+  // with the Undo of the group id when there is one. It folds later than
+  // one action's, for its counts, and one that went wrong never does
+  // (flash).
   function sweepSaid(text, kind, id) {
-    var ms = id ? (phone ? PHONE_UNDO_MS : 8000) : kind === 'error' ? 6000 : 4000;
-    flash(text + undoHint(id), kind, id ? undoAction(id) : null, ms, !touch);
+    var ms = id ? (phone ? PHONE_UNDO_MS : DESK_UNDO_MS) : kind === 'error' ? 6000 : 4000;
+    flash(text, kind, id ? undoAction(id) : null, ms, { ico: kind ? '' : sweepIco, hold: toast.READ_MS });
     undoShown = id;
   }
 
@@ -2465,8 +2484,12 @@
     if (plan.refuse) { flash(plan.refuse, 'error'); return; }
     sweeping = true;
     sweepBusy = plan.words.busy;
+    sweepDone = 0;
+    sweepOf = plan.groups.length;
+    sweepIco = tri.sweepButton(sweepRows(rows)).icon;
     inPlace = true;
     sweepButton();
+    sweepShow();
     var out = [], sent = [], group = null;
     function finish() {
       sweeping = false;
@@ -2492,7 +2515,7 @@
             var o = tri.writeOutcome(err);
             out[i] = { account: g.account, action: g.action, outcome: o, why: o === 'failed' ? failWhy(err) : '' };
             if (err && err.uncertain) refetchAt(err);
-          });
+          }).then(sweepStep);
         });
       }, Promise.resolve());
     }).then(finish, finish);
@@ -2644,13 +2667,13 @@
   // page's place (go), and with none, back to the list.
   function phoneLeft(action, root, undoable) {
     var subject = subjectOf(root.querySelector(':scope > h1'));
-    var text = touch.doneText(tri.label(action), subject);
+    var text = touch.doneText(tri.label(action), subject), more = doneMore(action);
     var list = openedFrom();
     var st = history.state;
     var next = tri.nextPaths(st && st.next);
     var tries = tri.nextCandidates(next);
     if (!list || !tries.length || !undoable) {
-      toList(text, undoable, undoable ? undoAction(undoable).undo : null, function () {
+      toList(text, undoable, undoable ? undoAction(undoable).undo : null, more, function () {
         if (T.root === root) leaving = false;
         done(action, undoable, subject);
       });
@@ -2681,7 +2704,7 @@
     function back() {
       if (touchHolds()) { settle(); return; }
       advancing = false;
-      toList(text, undoable, undo, settle);
+      toList(text, undoable, undo, more, settle);
     }
     function ask(i) {
       if (undone() || !shows()) { settle(); return; }
@@ -2700,7 +2723,7 @@
       var h = tri.handoff(list, next, path, Date.now());
       var json = h && JSON.stringify(h);
       var to = tri.threadPath(path);
-      if (!keptUndo(undoable) || !flashLater(text, 0, '', undo) || !json || !to ||
+      if (!keptUndo(undoable) || !flashLater(text, 0, '', undo, more) || !json || !to ||
           storage(function (s) { s.setItem(FROM_KEY, json); return s.getItem(FROM_KEY) === json; }) !== true) {
         forget();
         settle();
@@ -2730,9 +2753,9 @@
   // handed to it, its Undo only with the undo entry the tab kept as well
   // (read back); when the tab won't keep the one or the other, stay()
   // keeps the thread open with its Undo here, and Back is the way on.
-  function toList(text, undoable, undo, stay) {
+  function toList(text, undoable, undo, more, stay) {
     if (undoable && !keptUndo(undoable)) { stay(); return; }
-    if (!flashLater(text, 0, '', undoable ? undo : null)) { stay(); return; }
+    if (!flashLater(text, 0, '', undoable ? undo : null, more)) { stay(); return; }
     leave();
   }
 
@@ -2784,7 +2807,7 @@
         return;
       }
       if (touch) { phoneLeft(action, root, undoable); return; }
-      flashLater(tri.label(action) + (undoable ? ' · z to undo' : ''));
+      flashLater(tri.label(action), 0, '', undoable ? undoAction(undoable).undo : null, doneMore(action));
       leave();
     }, function (err) {
       if (T.root === root) leaving = false;
@@ -3051,8 +3074,7 @@
       wroteOpen(id.account, id.thread, resp);
       setAttn(id.account, id.thread, level, 'user');
       var undoable = remember(resp, id.account, id.thread, prev);
-      var text = Pneu.attn.doneText(resp);
-      flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
+      flash(Pneu.attn.doneText(resp), '', undoable ? undoAction(undoable) : null, 0, { ico: toast.levelIcon(level), hold: toast.READ_MS });
       undoShown = undoable;
       if (sectioned() || whyShown()) listMoved();
     }, function (err) {
@@ -3074,8 +3096,7 @@
       });
     }).then(function (resp) {
       var undoable = remember(resp, id.account, id.thread, null);
-      var text = Pneu.attn.doneText(resp, p);
-      flash(text + undoHint(undoable), '', undoable ? undoAction(undoable) : null);
+      flash(Pneu.attn.doneText(resp, p), '', undoable ? undoAction(undoable) : null, 0, { ico: toast.levelIcon(level), hold: toast.READ_MS });
       undoShown = undoable;
       if (whyShown()) listMoved();
     }, function (err) {
@@ -4742,6 +4763,7 @@
 
   // PHONE_UNDO_MS: how long the phone's undo toast stays, to be reached.
   var PHONE_UNDO_MS = 10000;
+  var DESK_UNDO_MS = 8000;
 
   function subjectOf(el) {
     var s = el && el.querySelector('.subject');
@@ -4934,7 +4956,7 @@
   // An undo toast whose time ran out while the page slept (timers stop in
   // the background and in the back-forward cache) goes as it wakes.
   function expireToast() {
-    if (statusUndo && Date.now() >= statusUndo.until && statusEl) { statusEl.className = ''; statusUndo = null; }
+    if (statusUndo && Date.now() >= statusUndo.until) hideFlash();
   }
   if (touch) {
     window.addEventListener('pageshow', expireToast);

@@ -2226,7 +2226,7 @@ body { margin: 0; font: 13px monospace; }
     }, { options: { answers: { '/tag': [{ body: sweptP, gate: 'p' }, { body: sweptW, gate: 'w' }] } } });
 
     // The first account archived, the second refused: the toast names the
-    // second and why, its row is still listed, the Undo is first on a line
+    // second and why, its row is still listed, the Undo is never cut by a line
     // that wraps (desk), A held down sweeps nothing more, and z takes back
     // the first alone.
     await run('sweep-refused', 'split', later2, async ({ W, D, press, tags, rows, list, fails }) => {
@@ -2246,7 +2246,15 @@ body { margin: 0; font: 13px monospace; }
       const st = D.getElementById('status');
       await until(fails, 'word of the refusal', () => /not archived/.test(st.textContent), () => W.__gates.w());
       const btn = st.querySelector('button.undo');
-      if (!btn || st.firstChild !== btn || !st.classList.contains('wrap') || W.getComputedStyle(st).whiteSpace !== 'normal') fails.push('the line: ' + st.className + ', first ' + (st.firstChild && st.firstChild.nodeName));
+      // Nothing cuts the Undo: with words far too long for a line it is
+      // whole inside the toast, the toast inside the window, and the words
+      // wrap. Gone wrong in part, it doesn't fold.
+      const msg = st.querySelector('.msg'), words = msg.textContent;
+      msg.textContent = (words + ' ').repeat(12);
+      const box = st.getBoundingClientRect(), b = btn && btn.getBoundingClientRect();
+      if (!b || !(b.width > 20 && b.left >= box.left && b.right <= box.right && b.top >= box.top && b.bottom <= box.bottom && box.left >= 0 && box.right <= W.innerWidth) ||
+        W.getComputedStyle(msg).whiteSpace !== 'normal' || st.hasAttribute('data-folded')) fails.push('the line: ' + st.className + ', box ' + JSON.stringify(box) + ', Undo ' + JSON.stringify(b));
+      msg.textContent = words;
       await until(fails, 'list fetched again', () => lists() !== before);
       await watch(fails, 'list drawn again', () => list() !== was && rows().join() === '00000000000000a2', 1500);
       const said = status(D);
@@ -2766,7 +2774,7 @@ body { margin: 0; font: 13px monospace; }
       if (refetches() !== 2) fails.push('refetched under an open dialog');
       if (!('changed' in D.querySelector('main.thread').dataset)) fails.push('not marked changed elsewhere');
       const status = D.getElementById('status').textContent;
-      if (!status.startsWith('changed elsewhere · z undoes yours anyway')) fails.push('undo toast: ' + status);
+      if (!status.startsWith('Changed elsewhere · z undoes yours anyway')) fails.push('undo toast: ' + status);
       await due(fails, 'refetch once the dialog closed', () => refetches() >= 3, 1500, () => refetches() >= 3 && !changed(), () => help.close());
       if (refetches() !== 3) fails.push('no refetch once the dialog closed: ' + refetches());
       if ('changed' in D.querySelector('main.thread').dataset) fails.push('still marked after the refetch');
@@ -4055,11 +4063,11 @@ body { margin: 0; font: 13px monospace; }
     await run('sweep-clear', phoneClear, { answers: { '/tag': [{ body: trashedP }, { body: sweptW }] } }, async ({ D, tap, posts, status, fails }) => {
       const w = sweepWords(D);
       if (w !== 'Clear|1 to Trash \u00b7 1 to Archive|trash') fails.push('the button says ' + w);
-      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 1 thread'), 2500, () => tap(D.querySelector('main.list > .sweep .sweep-all')));
+      await watch(fails, 'end of the sweep', () => posts('/tag').length >= 2 && status().startsWith('Trashed 1 \u00b7'), 2500, () => tap(D.querySelector('main.list > .sweep .sweep-all')));
       const t = posts('/tag');
       if (t.length !== 2 || t.some((b) => b.has('thread')) || t[0].get('action') !== 'trash' || t[0].get('account') !== 'personal' || t[0].get('ids') !== a1 ||
         t[1].get('action') !== 'archive' || t[1].get('account') !== 'work' || t[1].get('ids') !== a2) fails.push('posted ' + t.map(String).join(' | '));
-      if (!status().startsWith('Trashed 1 thread \u00b7 archived 1 thread')) fails.push('the toast says ' + status());
+      if (!status().startsWith('Trashed 1 \u00b7 archived 1')) fails.push('the toast says ' + status());
     });
     await run('sweep-noise', phoneNoise, { answers: { '/tag': [{ body: trashedP }, { body: trashedW }] } }, async ({ D, tap, posts, status, fails }) => {
       const w = sweepWords(D);

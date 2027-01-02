@@ -2599,7 +2599,7 @@ func shellChecks(t *testing.T, engine string, start func(origin, spki string) (s
 	}
 	const toastJS = `(() => {
   const s = document.getElementById('status'), drawn = ` + drawnJS + `;
-  return s.classList.contains('show') && drawn(s) ? [s.className, Array.from(s.children, (e) => e.textContent).join(' | ')] : null;
+  return s.classList.contains('show') && drawn(s) ? [s.className, Array.from(s.children, (e) => e.textContent).filter(Boolean).join(' | ')] : null;
 })()`
 	toast := func(p *shellPhone, want ...string) {
 		p.t.Helper()

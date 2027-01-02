@@ -50,6 +50,7 @@ var shellFiles = map[string]shellKind{
 	"shell-list.js":    {ctype: "text/javascript; charset=utf-8"},
 	"shell.css":        {ctype: "text/css; charset=utf-8"},
 	"shell.js":         {ctype: "text/javascript; charset=utf-8"},
+	"toast.js":         {ctype: "text/javascript; charset=utf-8", static: true},
 	"touch.js":         {ctype: "text/javascript; charset=utf-8", static: true},
 	"triage.js":        {ctype: "text/javascript; charset=utf-8", static: true},
 }
