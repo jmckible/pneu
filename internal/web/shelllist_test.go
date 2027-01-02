@@ -808,8 +808,8 @@ func TestPhoneListStrip(t *testing.T) {
 	for _, want := range []struct{ sel, decls string }{
 		{"body[data-phone] main li.sec", "gap: 7px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700;"},
 		{"body[data-phone] .sweep-all", "gap: 7px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; background: none;"},
-		{"body[data-phone] main li.sec .ico", "width: 19px; height: 19px;"},
-		{"body[data-phone] .sweep-all .ico", "width: 19px; height: 19px;"},
+		{"body[data-phone] main li.sec .ico", "position: relative; top: -1px; width: 19px; height: 19px;"},
+		{"body[data-phone] .sweep-all .ico", "position: relative; top: -1px; width: 19px; height: 19px;"},
 	} {
 		m := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(want.sel) + ` \{([^}]*)\}`).FindStringSubmatch(css)
 		if m == nil {

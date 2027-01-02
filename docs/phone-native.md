@@ -250,6 +250,13 @@ The owner, 2026-12-31:
   it jumped. It is CSS alone, by the rows still standing
   (`phone-sheets.css`), so a row put back brings its heading back, and the
   redraw that follows finds everything where it goes.
+- **Two columns down a list**: the headings' icons and the unread dots
+  centred in one, the headings' words and the rows' in the other. The dot
+  stood 10px left of the bell, in the same blue, and a sender 12px left of
+  "Now". The rows moved and not the headings, whose icon stands at the
+  title's own edge; it costs a row 12px of its width.
+- **A heading's icon is centred on its capitals**, 1px up from the line's
+  middle, and the bell 2px, whose drawing is low in its box.
 
 ### What is whose
 

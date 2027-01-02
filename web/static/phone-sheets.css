@@ -526,15 +526,17 @@ body[data-phone] li.row > .face {
   grid-template-areas: "authors count date" "subject subject subject" "snip snip snip";
   align-items: baseline;
   gap: 1px 8px;
-  padding: 9px 16px 10px 30px;
+  padding: 9px 16px 10px 42px;
   color: inherit;
   text-decoration: none;
   -webkit-touch-callout: none;
   -webkit-tap-highlight-color: transparent;
 }
 body[data-phone] li.row > .face:active { background: var(--selection); }
-body[data-phone] li.row::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
-body[data-phone] li.row.unread > .face::before { content: ""; position: absolute; left: 10px; top: calc(9px + (var(--t-body) * var(--lh-body) - 10px) / 2); width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
+body[data-phone] li.row::after { content: ""; position: absolute; left: 42px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
+/* The dot is centred under the headings' icons, and the words start where
+   theirs do (li.sec: 16px, a 19px icon, 7px). */
+body[data-phone] li.row.unread > .face::before { content: ""; position: absolute; left: 20.5px; top: calc(9px + (var(--t-body) * var(--lh-body) - 10px) / 2); width: 10px; height: 10px; background: var(--accent); border-radius: 50%; }
 body[data-phone] li.row .authors { grid-area: authors; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 400; }
 body[data-phone] li.row.unread .authors { font-weight: 600; }
 body[data-phone] li.row .count {
@@ -606,8 +608,10 @@ body[data-phone] li.row[data-swipe] > .face { background: var(--bg); will-change
    none (docs/phone-native.md "Ruled", 2026-12-31). */
 body[data-phone] main li.sec { box-sizing: border-box; display: flex; align-items: center; gap: 7px; height: 0; min-height: calc(var(--t-title3) * var(--lh-title3) + 30px); padding: 24px 16px 6px; font-size: var(--t-title3); line-height: var(--lh-title3); font-weight: 700; }
 body[data-phone] main li.sec:first-child { box-sizing: border-box; min-height: var(--lead); padding: 0 16px; border-bottom: 0.5px solid var(--sep); }
-body[data-phone] main li.sec .ico { flex: none; width: 19px; height: 19px; color: var(--l2); }
-body[data-phone] main li.sec[data-sec=now] .ico { color: var(--accent); }
+/* The icon's middle on the capitals', not on the line's, which is lower;
+   the bell's drawing stands low in its own box besides. */
+body[data-phone] main li.sec .ico { position: relative; top: -1px; flex: none; width: 19px; height: 19px; color: var(--l2); }
+body[data-phone] main li.sec[data-sec=now] .ico { top: -2px; color: var(--accent); }
 body[data-phone] main li.sec[data-sec=now] .ico path:first-child { fill: currentColor; }
 /* The last row of a section takes its heading with it, in the one motion
    its gap closes in (shell.js mark, motion.js leave), and Today rises into

@@ -1856,7 +1856,7 @@ body[data-phone] .sweep-all {
 }
 body[data-phone] .sweep-all:active { opacity: 0.4; }
 body[data-phone] .sweep-all:disabled { color: var(--l3); opacity: 1; }
-body[data-phone] .sweep-all .ico { flex: none; width: 19px; height: 19px; }
+body[data-phone] .sweep-all .ico { position: relative; top: -1px; flex: none; width: 19px; height: 19px; }
 body[data-phone] .sweep > .split { min-width: 0; text-align: right; font-size: var(--t-sub); line-height: var(--lh-sub); color: var(--l2); }
 body[data-phone] main.list li.sec { color: var(--fg); text-transform: none; border-bottom: 0; }
 

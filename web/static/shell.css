@@ -62,10 +62,10 @@ body[data-phone] main[data-empty] .empty-mark { display: block; }
 /* More in the inbox: the list's last row while Inbox holds more than the
    snapshot does, a row of the list's own with its word in the accent,
    to the online Inbox's second page. */
-body[data-phone] #more { position: relative; display: block; box-sizing: border-box; min-height: 44px; padding: 11px 16px 11px 30px; font-size: var(--t-body); line-height: var(--lh-body); color: var(--accent); text-decoration: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+body[data-phone] #more { position: relative; display: block; box-sizing: border-box; min-height: 44px; padding: 11px 16px 11px 42px; font-size: var(--t-body); line-height: var(--lh-body); color: var(--accent); text-decoration: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 body[data-phone] #more[hidden] { display: none; }
 body[data-phone] #more:active { background: var(--selection); }
-body[data-phone] #more::after { content: ""; position: absolute; left: 30px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
+body[data-phone] #more::after { content: ""; position: absolute; left: 42px; right: 0; bottom: 0; border-bottom: 0.5px solid var(--sep); pointer-events: none; }
 body[data-phone] #more:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* The views sheet's last row, the shell's alone (docs/phone-native.md
