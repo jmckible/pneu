@@ -371,7 +371,7 @@
   // placeThread keeps the station a thread page came from lit (SPEC
   // "Layout"): the thread page renders with no view of its own.
   function placeThread() {
-    if (!/^\/t\/[^/]+\/[^/]+$/.test(location.pathname)) return;
+    if (!/^\/(t|reply)\/[^/]+\/[^/]+$/.test(location.pathname)) return;
     var t = tube();
     if (!t || t.querySelector('.cap')) return;
     place(cameFrom(session(function (s) { return s.getItem('pneu:from'); }),
@@ -419,6 +419,46 @@
   // transitions (docs/phone-native.md "Page transitions").
   function phonePage() { return html.hasAttribute('data-phone'); }
 
+  // A thread and a reply to it, side by side or stacked (app.js "the
+  // thread beside a reply"): the panes as they were stay drawn while the
+  // new page fetches its own, so nothing blinks. app.js lets go (release)
+  // once its panes are in place; app.css ends it in any case.
+  function splitReply() {
+    var b = document.body;
+    return !!b && b.classList.contains('split') && (/^\/t\//.test(location.pathname) || !!document.querySelector('main.compose[data-beside]'));
+  }
+  function threadOrReply(url) {
+    try { return /^\/(t|reply)\/[^/]+\/[^/]+$/.test(new URL(url, 'http://x/').pathname); } catch (e) { return false; }
+  }
+  // app.js can start before pagereveal, so the old page's note is looked at
+  // as this script runs: held is there from the start, and settles once the
+  // old panes are gone. null where none are held.
+  var held = null;
+  X.held = null;
+  function handed() {
+    try {
+      var h = JSON.parse(session(function (s) { return s.getItem(HAND); }));
+      return !!h && h.reply === true && Date.now() - h.at < 5000;
+    } catch (e) { return false; }
+  }
+  if (!phonePage() && !still() && threadOrReply(location.href) && handed()) {
+    held = { vt: null, over: false, done: null };
+    X.held = new Promise(function (r) { held.done = r; });
+  }
+  function hold(vt) {
+    html.classList.add('reply-hold');
+    held.vt = vt;
+    vt.finished.then(held.done, held.done);
+    X.held.then(unhold);
+    if (held.over) vt.skipTransition();
+  }
+  X.release = function () {
+    if (!held || held.over) return;
+    held.over = true;
+    if (held.vt) held.vt.skipTransition();
+  };
+  function unhold() { html.classList.remove('reply-hold'); }
+
   // The old page: only a station-to-station trip keeps the transition.
   // Skipping here, before the capture, leaves every other navigation as it
   // was. A capsule away on the easter egg's trip doesn't travel either.
@@ -429,6 +469,17 @@
     var cap = capsule();
     var to = e.activation && e.activation.entry ? stationOf(e.activation.entry.url) : null;
     var t = tube();
+    var url = e.activation && e.activation.entry ? e.activation.entry.url : '';
+    // Going back, the browser keeps the URL from us (the pages are
+    // no-referrer): the page that comes knows its own, and holds or not.
+    var onReply = /^\/reply\//.test(location.pathname);
+    var pair = url ? threadOrReply(url) && /^\/reply\//.test(new URL(url).pathname) !== onReply : onReply && e.activation && e.activation.navigationType === 'traverse';
+    if (!still() && splitReply() && pair) {
+      html.classList.add('reply-hold');
+      vt.finished.then(unhold, unhold);
+      session(function (s) { s.setItem(HAND, JSON.stringify({ reply: true, at: Date.now() })); });
+      return;
+    }
     if (still() || !cap || !animates(cap.station, to) || (t && (t.classList.contains('away') || t.classList.contains('egging')))) {
       vt.skipTransition();
       return;
@@ -445,6 +496,10 @@
     revealActive();
     var vt = e.viewTransition;
     var hand = session(function (s) { var v = s.getItem(HAND); s.removeItem(HAND); return v; });
+    if (held && !held.vt) {
+      if (vt && !still()) { hold(vt); return; }
+      held.done();
+    }
     if (!vt) return;
     try { hand = JSON.parse(hand); } catch (err) { hand = null; }
     var cap = capsule();

@@ -1045,9 +1045,49 @@ body.split #panes > main.compose { display: flex; flex-direction: column; grid-c
 body.split #panes > main.compose[data-beside] { border-right: 1px solid var(--border); }
 body.split main.compose form { flex: 1; min-height: 0; width: 100%; max-width: var(--col); }
 body.split main.compose textarea { flex: 1; height: auto; min-height: 12em; resize: none; }
-/* Stacked: half the window each, the draft's column over the thread's. */
-body.split.stack #panes:has(> main.compose[data-beside]) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
-body.split.stack #panes > main.compose[data-beside] { border-right: 0; border-bottom: 1px solid var(--border); }
+/* Side by side the list gives the draft its place. */
+#panes:has(> main.compose) > main.list { display: none; }
+/* Stacked, nothing already on screen moves: the list and the thread's top
+   stay, and the draft rises under the thread, which gets shorter. The
+   draft keeps its height while its row opens (beside-down: shut), so it
+   slides in whole. */
+:root { --draft-h: max(40vh, 24em); }
+body.split.stack #panes:has(> main.compose[data-beside]) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: calc(var(--pager-h) + 7 * (1.4em + 9px)) minmax(0, 1fr) var(--draft-h);
+  overflow: clip;
+}
+body.split.stack.beside-down #panes:has(> main.compose[data-beside]) { grid-template-rows: calc(var(--pager-h) + 7 * (1.4em + 9px)) minmax(0, 1fr) 0px; }
+body.split.stack.beside-move #panes:has(> main.compose[data-beside]) { transition: grid-template-rows 300ms cubic-bezier(.2, .8, .2, 1); }
+body.split.stack #panes:has(> main.compose[data-beside]) > main.list { display: block; }
+body.split.stack #panes > main.compose[data-beside] { grid-row: 3; height: var(--draft-h); border-right: 0; border-top: 1px solid var(--border); }
+/* The room past the last message is a box, not padding: a pane is never
+   shorter than its padding, and this one shrinks to make the draft's room. */
+body.split.stack main.compose ~ main.thread { padding-bottom: 0; }
+body.split.stack main.compose ~ main.thread::after { content: ""; display: block; height: 50vh; }
+body.split.stack main.compose ~ main.thread.fits::after { height: 0; }
+/* Its fields are one line (compose.js .sum) until they are wanted. */
+main.compose .sum { display: none; }
+body.split.stack main.compose[data-beside]:not(.fields) .sum {
+  display: flex;
+  gap: 2ch;
+  flex: none;
+  padding: 2px 0;
+  text-align: left;
+  border-color: transparent;
+}
+main.compose .sum .who { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+main.compose .sum .edit { color: var(--muted); text-decoration: underline; }
+main.compose .sum .k { color: var(--muted); }
+main.compose .sum .k:not(:first-child) { margin-left: 2ch; }
+body.split.stack main.compose[data-beside]:not(.fields) :is(.field, .ccbcc-toggle) { display: none; }
+/* The panes of the page left, drawn until the new page's are in place
+   (tube.js hold), for at most as long as the animation. */
+:root.reply-hold #panes { view-transition-name: reply-panes; }
+::view-transition-group(reply-panes) { animation: none; }
+::view-transition-old(reply-panes) { mix-blend-mode: normal; animation: reply-hold 800ms; }
+::view-transition-new(reply-panes) { mix-blend-mode: normal; animation: none; opacity: 0; }
+@keyframes reply-hold { from { opacity: 1; } to { opacity: 1; } }
 body.split.stack main.compose form { margin-left: max(0px, (100% - var(--tube-at) - var(--col)) / 2); }
 main.compose ~ main.thread > h1 > .here { display: inline; }
 body:not(.split) main.compose ~ main.thread > h1 > .here { display: inline; float: right; margin-left: 2ch; line-height: 22px; }

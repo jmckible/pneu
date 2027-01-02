@@ -893,8 +893,17 @@ answers, to read while writing. In the split the draft takes the list's
 place, on the left, and the thread stays on the right as it stood when `r`
 was pressed: the same messages open, at the same place. The draft is `84ch`
 wide, room for a quoted line, while that leaves the thread `72ch`, and the
-list's width otherwise; a portrait window has the draft above and the
-thread below, half each. Where there is no room for two, the page shows the
+list's width otherwise. In a portrait window nothing being read moves: the
+list and the thread's top stay where they are, and the draft rises from the
+bottom (300ms) to two fifths of the window, the thread getting shorter.
+The thread scrolls only when the draft would cover the message answered,
+and only as far as shows it. There the draft's fields are one line (`to
+Kai cc Owen Pryce from …`, and `edit`), which opens them; they are open
+already with no recipient, a changed subject or a refused send. Discarding
+takes the draft down and the thread back to where it was. Both ways the
+panes of the page left stay drawn until the next page's are ready, 800ms
+at most, and under Reduce Motion the draft is simply there or gone.
+Where there is no room for two, the page shows the
 draft and `Ctrl+.` swaps it for the thread and back. The message answered
 has the accent's edge, and the thread's title says `replying to Kai · 8 of
 8`.

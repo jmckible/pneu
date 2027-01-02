@@ -85,7 +85,7 @@
   // thread beside a reply", below). null on every other page.
   var B = (function () {
     var root = phone ? null : document.querySelector('main.compose[data-beside]');
-    return root && { root: root, url: root.dataset.beside, loading: false, held: null, y: {}, stop: null };
+    return root && { root: root, url: root.dataset.beside, loading: false, held: null, y: {}, stop: null, kept: null, down: false };
   })();
   var primary = T.root ? 'thread' : L.root ? 'list' : B ? 'compose' : null;
   var focus = primary;
@@ -300,6 +300,7 @@
   function openRow() {
     var row = cur(L);
     if (!row || !row.dataset.url) return;
+    if (B) { location.href = row.dataset.url; return; } // the draft is kept as the page goes
     if (split) {
       delete noRead[rowId(row.dataset.account, row.dataset.thread)]; // an explicit open reads
       show(row.dataset.url, { history: 'push', focus: 'thread' });
@@ -1743,16 +1744,27 @@
         showSeq++; // an in-flight open must not land on the narrow page
         T.pending = null;
         leaving = false;
-        if (B) setPrimary(focus); // the side that had the keys is the one that shows
+        if (B) { raiseNow(); setPrimary(focus); } // the side that had the keys is the one that shows
         syncKeys();
+        if (tube) tube.release();
+        return;
+      }
+      if (B) {
+        if (!was) { openEvents(); setFocus(primary); }
+        besidePanes(!was);
         return;
       }
       if (was) return;
       openEvents();
       setFocus(primary);
-      if (B) { loadBeside(); return; }
       // A thread going wide (or loaded wide) gets its list beside it.
-      if (primary === 'thread') loadList(threadWant());
+      if (primary === 'thread') {
+        var back = backFromReply();
+        loadList(threadWant()).then(function () {
+          if (back && L.root && L.url === back.list) L.root.scrollTop = back.listTop;
+          return framesIn(T.root);
+        }).then(tube ? tube.release : null);
+      } else if (tube) tube.release();
     }
     function change() {
       if (maxed) {
@@ -1785,7 +1797,7 @@
   if (panes) panes.addEventListener('mousedown', function (e) {
     if (!split) return;
     var m = e.target.closest('main');
-    if (m && m === L.root) setFocus('list');
+    if (m && m === L.root) { if (!B) setFocus('list'); } // beside a reply the list is only clicked
     else if (m && m === T.root) setFocus('thread');
     else if (m && B && m === B.root) setFocus('compose');
   });
@@ -1794,18 +1806,25 @@
   // /reply is a page of its own, so the draft, Back and the send are
   // compose.js's as on any compose page. Here: the thread it answers,
   // fetched into the thread pane to be read, never written (keys.beside).
-  // Split, it stands where it stood when r was pressed and the draft takes
-  // the list's column; narrow, the page shows one of the two and Ctrl+.
-  // swaps them, the thread loading the first time.
+  // Split, it stands where it stood when r was pressed. Side by side the
+  // draft takes the list's column; stacked the list stays too, and the
+  // draft rises from the bottom (raise), the thread scrolling up only if
+  // the message answered would be covered. Narrow, the page shows one of
+  // the two and Ctrl+. swaps them, the thread loading the first time.
+  // The panes of the page left stay drawn until this page's are in place
+  // (tube.js hold), both ways, so the two pages read as one.
 
   // reading: the thread beside the draft has the keys, loaded or not.
   function reading() { return !!B && (split ? focus : primary) === 'thread'; }
-  if (B) Pneu.beside = { reading: reading }; // compose.js: Esc there discards nothing
+  // compose.js: Esc there discards nothing, and a discard goes down first.
+  if (B) Pneu.beside = { reading: reading, close: lower };
 
   // BESIDE_KEY: how the thread stood as r was pressed ({url, msgid, open,
-  // at, dy}), for the reply's page to show it so.
+  // at, dy}, and the list beside it: list, listTop), for the reply's page
+  // to show it so, and the thread's own once the reply is discarded.
   var BESIDE_KEY = 'pneu:beside';
   var BESIDE_HOLD_MS = 3000;
+  var BESIDE_MS = 300; // the draft's way up or down (app.css beside-move)
 
   function paneTop() { return split && T.root ? T.root.getBoundingClientRect().top : 0; }
 
@@ -1818,14 +1837,50 @@
       msgid: answered.dataset.msgid,
       open: T.items.filter(function (a) { return !a.classList.contains('collapsed'); }).map(function (a) { return a.dataset.msgid; }),
       at: at.dataset.msgid, dy: at.getBoundingClientRect().top - top,
+      list: split && L.root ? L.url : null, listTop: split && L.root ? L.root.scrollTop : 0,
     };
     storage(function (s) { s.setItem(BESIDE_KEY, JSON.stringify(place)); });
   }
 
-  function keptPlace(answered) {
+  // keptPlace is that, if it is of the thread at url.
+  function keptPlace(url) {
     var v = null;
     try { v = JSON.parse(storage(function (s) { return s.getItem(BESIDE_KEY); })); } catch (e) { /* none */ }
-    return v && answered && tri.decodeId(v.url) === tri.decodeId(B.url) && v.msgid === answered.dataset.msgid && Array.isArray(v.open) ? v : null;
+    return v && typeof v.url === 'string' && tri.decodeId(v.url) === tri.decodeId(url) && Array.isArray(v.open) ? v : null;
+  }
+
+  // backFromReply puts a thread page come back to from its reply as it
+  // stood; a send's redirect is not a way back, and shows what was sent.
+  function backFromReply() {
+    var nav = window.performance && performance.getEntriesByType ? performance.getEntriesByType('navigation')[0] : null;
+    var place = !phone && nav && nav.type === 'back_forward' && T.root ? keptPlace(location.pathname) : null;
+    if (!place) return null;
+    T.items.forEach(function (a) {
+      if (a.classList.contains('collapsed') === place.open.indexOf(a.dataset.msgid) >= 0) toggle(a);
+    });
+    for (var i = 0; i < T.items.length; i++) if (T.items[i].dataset.msgid === place.msgid) select(T, i, false);
+    holdPlace(T.root, place, null);
+    return place;
+  }
+
+  // framesIn settles once root's open HTML messages are drawn.
+  function framesIn(root) {
+    var divs = root ? Array.prototype.slice.call(root.querySelectorAll('article.message:not(.collapsed) > .body[data-kind=html]')) : [];
+    return Promise.all(divs.map(function (div) {
+      return new Promise(function (done) {
+        function look() {
+          if (!div.isConnected || div.dataset.state === 'empty' || div.dataset.state === 'error') { done(); return true; }
+          if (div.dataset.state !== 'done') return false;
+          var f = div.__mail && div.__mail.frame, doc = f && f.contentDocument;
+          if (!f || (doc && doc.readyState === 'complete' && doc.URL === 'about:srcdoc')) done();
+          else f.addEventListener('load', function () { done(); }, { once: true });
+          return true;
+        }
+        if (look()) return;
+        var mo = new MutationObserver(function () { if (look()) mo.disconnect(); });
+        mo.observe(div, { attributes: true, attributeFilter: ['data-state'] });
+      });
+    }));
   }
 
   function answeredIn(items) {
@@ -1844,13 +1899,97 @@
     if (here.textContent !== text) here.textContent = text;
   }
 
+  // besidePanes fills what the layout shows beside the draft. first: the
+  // page comes wide, or has just gone so; the draft then rises if the page
+  // left is still drawn for it to rise over, and is simply there if not.
+  function besidePanes(first) {
+    if (!lay.stack) raiseNow();
+    var list = null;
+    if (lay.stack && !L.root) {
+      var place = B.kept || keptPlace(B.url);
+      if (place && place.list && tri.listURL(place.list) === place.list && !(history.state && history.state.view)) {
+        history.replaceState(Object.assign({}, history.state, { view: place.list }), '');
+      }
+      var m = /^\/t\/([^/]+)\/([^/]+)$/.exec(B.url);
+      list = loadList(m ? { account: tri.decodeId(m[1]), thread: m[2], index: 0 } : null).then(function () {
+        if (place && L.root && L.url === place.list) L.root.scrollTop = place.listTop;
+      });
+    }
+    var held = first && tube && tube.held;
+    if (held && lay.stack && moving()) {
+      B.down = true;
+      body.classList.add('beside-down');
+    }
+    var drawn = Promise.all([list, loadBeside()]).then(function () { return framesIn(T.root); });
+    if (!held) return;
+    Promise.race([drawn, held]).then(function () {
+      if (tube) tube.release();
+      return held;
+    }).then(raise);
+  }
+
+  // raise brings the draft up; the thread follows, as far as it must.
+  function raise() {
+    if (!B.down) return;
+    B.down = false;
+    if (T.root && !T.root.scrollTop) { // all of it in sight above the draft: no scrollbar for it
+      T.root.classList.add('fits');
+      var above = panes.getBoundingClientRect().bottom - B.root.offsetHeight;
+      if (T.root.lastElementChild.getBoundingClientRect().bottom + 12 > above) T.root.classList.remove('fits');
+    }
+    body.classList.add('beside-move');
+    void panes.offsetHeight; // the shut row is where the transition starts
+    body.classList.remove('beside-down');
+    if (T.root && B.answered && B.answered.isConnected) glide(T.root, clearOf(T.root, B.answered, T.root.scrollTop));
+    setTimeout(function () { body.classList.remove('beside-move'); }, BESIDE_MS);
+  }
+  function raiseNow() {
+    B.down = false;
+    body.classList.remove('beside-down', 'beside-move');
+  }
+
+  // lower takes the draft down and the thread back to where it stood, then
+  // runs go, which leaves the page.
+  function lower(go) {
+    if (!split || !lay.stack || !moving() || !T.root) { go(); return; }
+    if (B.stop) B.stop();
+    var place = B.kept, at = place && T.items.filter(function (a) { return a.dataset.msgid === place.at; })[0];
+    body.classList.add('beside-move', 'beside-down');
+    if (at) glide(T.root, T.root.scrollTop + at.getBoundingClientRect().top - paneTop() - (Number(place.dy) || 0));
+    setTimeout(go, BESIDE_MS);
+  }
+
+  // glide scrolls sc to top beside the draft's own motion, in its time.
+  function glide(sc, top) {
+    var from = sc.scrollTop, t0 = performance.now(), run = B.glide = {};
+    function step(now) {
+      if (B.glide !== run || !sc.isConnected) return;
+      var k = Math.min(1, Math.max(0, (now - t0) / BESIDE_MS));
+      sc.scrollTop = from + (top - from) * (1 - Math.pow(1 - k, 3));
+      if (k < 1) requestAnimationFrame(step);
+      else B.glide = null;
+    }
+    requestAnimationFrame(step);
+  }
+
+  // clearOf is the least scroll from top on that shows all of message a
+  // above the draft, or its start when it is too long for that.
+  function clearOf(root, a, top) {
+    var h1 = root.querySelector(':scope > h1'), r = a.getBoundingClientRect();
+    var room = panes.getBoundingClientRect().bottom - B.root.offsetHeight - paneTop();
+    var at = r.top - paneTop() + root.scrollTop;
+    return Math.max(top, Math.min(at + r.height + 12 - room, at - (h1 ? h1.offsetHeight : 0) - 6));
+  }
+
   function loadBeside() {
-    if (T.root || B.loading) return;
+    if (T.root || B.loading) return null;
     B.loading = true;
-    fetchMain(B.url, 'thread').then(function (got) {
+    return fetchMain(B.url, 'thread').then(function (got) {
       B.loading = false;
       var items = Array.prototype.slice.call(got.main.querySelectorAll('article.message'));
-      var answered = answeredIn(items), place = keptPlace(answered);
+      var answered = B.answered = answeredIn(items), place = keptPlace(B.url);
+      if (place && !(answered && place.msgid === answered.dataset.msgid)) place = null;
+      B.kept = place;
       items.forEach(function (a) {
         if (place) a.classList.toggle('collapsed', place.open.indexOf(a.dataset.msgid) < 0);
         else if (a === answered) a.classList.remove('collapsed');
@@ -1866,6 +2005,7 @@
     }).catch(function (err) {
       B.loading = false;
       B.root.removeAttribute('data-beside'); // the draft has the window to itself
+      raiseNow();
       if (reading()) toDraft();
       fail('Loading the thread', err);
     });
@@ -1882,7 +2022,9 @@
       if (!at.isConnected) return;
       if (dy === null) { alignMessage(T.items.indexOf(at)); return; }
       var sc = split ? root : document.scrollingElement;
-      sc.scrollTop += at.getBoundingClientRect().top - paneTop() - dy;
+      var top = sc.scrollTop + at.getBoundingClientRect().top - paneTop() - dy;
+      if (B && B.glide) return;
+      sc.scrollTop = B && split && lay.stack && !B.down && answered && answered.isConnected ? clearOf(root, answered, top) : top;
     }
     var ro = new ResizeObserver(put);
     var timer = setTimeout(stop, BESIDE_HOLD_MS);
@@ -1890,10 +2032,10 @@
       ro.disconnect();
       clearTimeout(timer);
       ['wheel', 'pointerdown', 'keydown'].forEach(function (n) { root.removeEventListener(n, stop, true); });
-      if (B.stop === stop) B.stop = null;
+      if (B && B.stop === stop) B.stop = null;
     }
     ['wheel', 'pointerdown', 'keydown'].forEach(function (n) { root.addEventListener(n, stop, { capture: true, passive: true }); });
-    B.stop = stop;
+    if (B) B.stop = stop;
     T.items.forEach(function (a) { ro.observe(a); });
     put();
   }
@@ -1935,6 +2077,7 @@
     document.querySelector('#keybar [data-for="compose"] [data-ctx="beside"]').hidden = false;
     // Tab walks from the draft's fields into the thread and back.
     panes.addEventListener('focusin', function (e) {
+      if (L.root && L.root.contains(e.target)) return;
       var draft = B.root.contains(e.target);
       if (draft && e.target.matches('input, textarea, select')) B.held = e.target;
       if (split && focus !== (draft ? 'compose' : 'thread')) setFocus(draft ? 'compose' : 'thread');
@@ -3872,7 +4015,7 @@
       return;
     }
     if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.isComposing) return;
-    if (B && B.stop) B.stop(); // the reader moves the thread from here
+    if (B && B.stop && reading()) B.stop(); // the reader moves the thread from here
     var t = e.target;
     var inFrame = !!(t && t.ownerDocument && t.ownerDocument !== document);
     // A key typed inside a mail frame: the thread pane has the keys.
@@ -5413,7 +5556,14 @@
     readOnOpen();
     stripSync();
   }
+  if (B && tube) tube.placeThread();
   ready.then(initSplit);
+  // Restored from the back-forward cache, the panes are as they were left,
+  // but for a draft that went down as its page did.
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    if (B) raiseNow();
+  });
   if (resume) {
     window.addEventListener('pagehide', function () { resume.pagehide(); });
     window.addEventListener('pageshow', function (e) { resume.pageshow(e.persisted); });

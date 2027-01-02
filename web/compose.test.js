@@ -1187,3 +1187,9 @@ test('Settler: an ask again is its attempt\'s: one the draft has left asks nothi
   await flush();
   assert.equal(o.posts.length, 1);
 });
+
+test('namesOf: the recipients as one line says them', () => {
+  const C = require('./static/compose.js');
+  assert.equal(C.namesOf('Kai <kai@larchlodge.example>, "Pryce, Owen" <owen@northwind.example>, sam@ortega.example, '), 'Kai, Pryce, Owen, sam@ortega.example');
+  assert.equal(C.namesOf(''), '');
+});

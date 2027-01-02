@@ -720,7 +720,7 @@ func TestShellTransitions(t *testing.T) {
 	wantShell := map[string]string{":root": "none", ":root[data-phone] main": "page", ":root[data-phone] #nav": "bar", ":root[data-phone] #to-find": "strip",
 		":root[data-phone] #piles": "views", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #status": "toast",
 		":root[data-phone][data-switch] main > h1": "title", ":root[data-phone][data-switch=mark] .empty-mark,\n:root[data-phone] #moving": "mark"}
-	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root[data-phone] body:not(.split) #page,\n:root[data-phone] body:not(:has(#page)) #panes > main:only-of-type": "page",
+	wantApp := map[string]string{":root": "none", "#tube .cap": "tube-cap", ":root.reply-hold #panes": "reply-panes", ":root[data-phone] body:not(.split) #page,\n:root[data-phone] body:not(:has(#page)) #panes > main:only-of-type": "page",
 		":root[data-phone] :is(#bar, #nav)": "bar", ":root[data-phone] :is(#strip, #to-find)": "strip", ":root[data-phone] #status": "toast", ":root[data-phone] #to-compose": "compose", ":root[data-phone] #piles": "views",
 		":root[data-phone][data-switch] #head > h1": "title", ":root[data-phone][data-switch=mark] .empty-mark,\n:root[data-phone] #moving": "mark"}
 	if got := names("shell.css", shell); !maps.Equal(got, wantShell) {

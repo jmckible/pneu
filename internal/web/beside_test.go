@@ -1,6 +1,7 @@
 package web
 
 import (
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -197,6 +198,55 @@ func TestReplyBesideBrowser(t *testing.T) {
 		p.wait(`chips()`, `plan.txt|8 B|`)
 		p.want(`window.went`, "0")
 		p.js(`document.querySelector('ul.files li button').click()`)
+	})
+
+	t.Run("tall: the draft rises under a thread that stays", func(t *testing.T) {
+		p.t = t
+		screen(1100, 1400)
+		defer screen(1600, 900)
+		const (
+			panes = `['list', 'thread', 'compose'].map((k) => document.querySelector('main.' + k)).filter(Boolean).map((m) => m.getBoundingClientRect()).map((r) => Math.round(r.top) + '-' + Math.round(r.bottom)).join(' ')`
+			still = `!document.documentElement.classList.contains('reply-hold') && !document.body.className.includes('beside-')`
+			first = `String(Math.round(document.querySelector('article.message').getBoundingClientRect().top))`
+		)
+		p.open("/")
+		p.open(p.js(`[...document.querySelectorAll('li.row')].find((r) => r.textContent.includes('November offsite venue')).dataset.url`))
+		p.wait(`!!document.querySelector('main.list li.row') && document.body.className.includes('stack')`, "true")
+		p.js(`[...document.querySelectorAll('article.message.collapsed > header')].forEach((h) => h.click())`) // tall enough to be covered
+		for range 7 {
+			p.key("n", false, false)
+		}
+		p.past(0)
+		p.js(`document.querySelector('main.thread').scrollTop = 30`)
+		p.past(0)
+		before, stood, opened := p.js(panes), p.js(first), p.js(open)
+		p.want(`document.querySelector('article.message.selected').getBoundingClientRect().bottom > innerHeight * 0.6`, "true")
+		p.key("r", false, false)
+		p.wait(`location.pathname.split('/')[1] + ' ' + !!document.querySelector('article.answering') + ' ' + !!document.querySelector('main.list li.row') + ' ' + (`+still+`)`, "reply true true true")
+		p.want(`!!Pneu.tube.held`, "true") // the page left was there to rise over
+		var l, lb, th, tb, c, cb, l2, lb2, th2, tb2 int
+		if _, err := fmt.Sscanf(before, "%d-%d %d-%d", &l, &lb, &th, &tb); err != nil {
+			t.Fatalf("%q: %v", before, err)
+		}
+		if _, err := fmt.Sscanf(p.js(panes), "%d-%d %d-%d %d-%d", &l2, &lb2, &th2, &tb2, &c, &cb); err != nil {
+			t.Fatal(err)
+		}
+		if l2 != l || lb2 != lb || th2 != th || tb2 != c || cb != tb || c-th < 300 || cb-c < 300 {
+			t.Errorf("list %d-%d, thread %d-%d, draft %d-%d; they were %s", l2, lb2, th2, tb2, c, cb, before)
+		}
+		p.wait(`document.querySelector('.answering').getBoundingClientRect().bottom <= document.querySelector('main.compose').getBoundingClientRect().top`, "true")
+		p.want(held+` + ' ' + `+open, "body "+opened)
+		p.want(`document.querySelector('button.sum').textContent + ' ' + field('to').getClientRects().length`, "to Kai cc Owen Pryce from robin@northwind.example edit 0")
+		p.js(`document.querySelector('button.sum').click()`)
+		p.want(held+` + ' ' + field('to').getClientRects().length`, "to 1")
+
+		// Discarded, the thread is as it stood.
+		p.js(`document.querySelector('button.discard').click()`)
+		p.wait(`location.pathname.split('/')[1] + ' ' + !!document.querySelector('main.list li.row') + ' ' + (`+still+`)`, "t true true")
+		p.want(`!!Pneu.tube.held`, "true")
+		p.wait(panes, before)
+		p.wait(first, stood)
+		p.want(open, opened)
 	})
 
 	t.Run("narrow", func(t *testing.T) {

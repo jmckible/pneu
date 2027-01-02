@@ -3,6 +3,9 @@
 <p class="error" role="alert">{{.Err}}</p>
 {{- end}}
 <form method="post" action="/send" data-draft-key="{{.DraftKey}}">
+{{- if .Beside}}
+<button type="button" class="sum" title="Edit the recipients and subject"></button>
+{{- end}}
 <div class="field from"><label for="compose-account">From</label>
 <select id="compose-account" name="account"{{if .Locked}} disabled{{end}}>
 {{- range .Accounts}}

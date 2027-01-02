@@ -904,6 +904,12 @@
     return { name: name, addr: m[2] };
   }
 
+  // namesOf is an address field as one line says it: each name, or the
+  // address where there is none.
+  function namesOf(v) {
+    return (String(v).match(/(?:"(?:\\.|[^"\\])*"|[^,"])+/g) || []).map(function (a) { return splitAddress(a).name; }).filter(Boolean).join(', ');
+  }
+
   // sameAttempt: the stored draft d is still on attempt ref {id, at}.
   function sameAttempt(d, ref) {
     return !!(d && d.pending && ref && d.pending.id === ref.id && d.pending.at === ref.at);
@@ -1037,7 +1043,7 @@
     stamp: stamp, putDraft: putDraft, removeDraft: removeDraft,
     parseKey: parseKey, draftURL: draftURL, cardFields: cardFields, persistPending: persistPending, MAX_FORM: MAX_FORM, formSize: formSize,
     mintNonce: mintNonce, boxOf: boxOf,
-    pendingKeys: pendingKeys, cardBack: cardBack, splitAddress: splitAddress, Settler: Settler,
+    pendingKeys: pendingKeys, cardBack: cardBack, namesOf: namesOf, splitAddress: splitAddress, Settler: Settler,
   };
   if (typeof module === 'object' && module.exports) { module.exports = C; return; }
   var Pneu = (root.Pneu = root.Pneu || {});
@@ -1886,8 +1892,12 @@
       // still there. keepalive: this page is leaving. One that doesn't
       // arrive is the sweep's.
       if (outbox()) fetch(outbox() + '/discard', { method: 'POST', credentials: 'same-origin', keepalive: true }).catch(function () {});
-      if (history.length > 1 && !hadError) history.back();
-      else location.replace('/');
+      var go = function () {
+        if (history.length > 1 && !hadError) history.back();
+        else location.replace('/');
+      };
+      // Beside its thread the draft goes down first (app.js).
+      if (Pneu.beside && !hadError) Pneu.beside.close(go); else go();
     }
     // The card's Delete Draft deletes only the version and box at (what
     // the sheet opened on): another page's write since, taken or not yet,
@@ -1969,6 +1979,39 @@
       });
       if (card && any) { revealCc(); return; }
       if (toggle) toggle.hidden = !rows.some(function (r) { return r.hidden; });
+      sumUp();
+    }
+    // ---- the fields as one line ----
+    // A reply under its thread (app.css, stacked) says who it goes to in
+    // one line; pressed, it gives way to the fields. They show from the
+    // start when there is something to see to in them: no recipient, a
+    // subject that was changed, or a send refused.
+    var sumEl = form.querySelector('button.sum');
+    function openFields() { form.closest('main').classList.add('fields'); }
+    function sumUp() {
+      if (!sumEl) return;
+      if (hadError || !el.to.value.trim() || el.subject.value !== el.subject.defaultValue) openFields();
+      var from = form.querySelector('select[name=account]');
+      var opt = from && from.options[from.selectedIndex];
+      var who = document.createElement('span'), edit = document.createElement('span');
+      who.className = 'who';
+      edit.className = 'edit';
+      edit.textContent = 'edit';
+      var me = splitAddress(opt ? opt.textContent : '');
+      [['to', namesOf(el.to.value)], ['cc', namesOf(el.cc.value)], ['bcc', namesOf(el.bcc.value)], ['from', me.addr || me.name]].forEach(function (p) {
+        if (!p[1]) return;
+        var k = document.createElement('span');
+        k.className = 'k';
+        k.textContent = p[0];
+        who.append(k, ' ' + p[1] + ' ');
+      });
+      sumEl.replaceChildren(who, edit);
+    }
+    if (sumEl) {
+      sumEl.addEventListener('click', function () {
+        openFields();
+        el.to.focus();
+      });
     }
     showCc();
     if (toggle) {
