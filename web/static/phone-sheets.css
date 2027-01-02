@@ -161,6 +161,14 @@ body[data-phone] dialog.sheet[data-drag] { will-change: transform; }
 @media (prefers-reduced-motion: no-preference) {
   body[data-phone] dialog.sheet:is([data-drag=back], [data-drag=out]) { transition: transform 250ms cubic-bezier(0.2, 0.8, 0.2, 1); }
   body[data-phone] dialog.sheet:is([data-drag=back], [data-drag=out])::backdrop { transition: opacity 250ms; }
+  /* A bottom sheet opening slides up. Not keyframes: they would run again
+     as a drag's data-drag comes off. */
+  body[data-phone] dialog.sheet:not(.top, [data-drag])[open] { transition: transform 250ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+  body[data-phone] dialog.sheet:not(.top, [data-drag])[open]::backdrop { transition: opacity 250ms; }
+  @starting-style {
+    body[data-phone] dialog.sheet:not(.top, [data-drag])[open] { transform: translateY(calc(100% + 16px)); }
+    body[data-phone] dialog.sheet:not(.top, [data-drag])[open]::backdrop { opacity: 0; }
+  }
 }
 body[data-phone] dialog.sheet:focus { outline: none; }
 body[data-phone] dialog.sheet .box {

@@ -383,6 +383,12 @@ What the stylesheets leave open:
   is the one style set, so the shell's harness pins no second one.
   Under Reduce Motion the sheet still follows the finger and closes or
   rests at once.
+- **A bottom sheet slides up as it opens** (the owner's ruling,
+  2027-01-01: it slid off but appeared at once), over the closing's 250ms
+  and curve, the backdrop fading in with it. It is CSS alone
+  (`@starting-style`), so an engine without it, and Reduce Motion, open
+  the sheet at once. Search still does: its field takes the focus and the
+  keyboard as it opens.
 - **The sheet, the toast and the chooser** each keep their rules in one
   contiguous block that selects on the component's own names
   (`dialog.sheet`, `#status`, `dialog#attn`), not on what `base.html`
