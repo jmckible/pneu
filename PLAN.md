@@ -99,7 +99,7 @@
    so the part endpoint and the viewer agree on what a part is.
 9. **Open in Gmail.** One key per thread. lieer filenames carry the Gmail message
    id, which deep-links. This is the escape hatch that makes every exclusion below
-   safe: RSVP, labels, rich compose, forwarding with attachments.
+   safe: RSVP, labels, rich compose.
 10. **Bar presence.** An Omarchy bar widget shipped as a shell plugin from this
     repo. Every notmuch change goes through the server (a sync or a tag write), so
     the server rewrites `~/.local/state/pneu/status.json` after each one — unread
@@ -122,8 +122,11 @@
   Gmail filters keep doing any sorting server-side. Sorting by attention is
   pneu's own and never a label (Attention and the phone, below).
 - **Rich-text composition.** Plain text with quoting.
-- **Forward.** Open in Gmail. Revisit after living on it. (Attachments on send
-  were here too: built, inline images with them: docs/compose-files.md.)
+- **Forwarding a message's own HTML.** A forward carries the text of what was
+  shown, and its files (SPEC.md, "Forward"); the HTML stays home for the
+  reasons a quote's does (7). Open in Gmail where the layout matters.
+  (Forward and attachments on send were whole entries here: built, inline
+  images with them: docs/compose-files.md.)
 - **Snooze, send-later, undo-send, templates, signatures.** (Contacts left
   this list: read-only from Google, docs/contacts.md.)
 - **Calendar RSVP.** Open in Gmail.

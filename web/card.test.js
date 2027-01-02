@@ -198,6 +198,7 @@ function cardDOM(doc, o) {
   const hidden = (name, value) => h(doc, 'input', { type: 'hidden', name, value: value || '', defaultValue: value || '' });
   const body = h(doc, 'textarea', { name: 'body', value: o.body || '', defaultValue: o.body || '' });
   if (o.quoteFrom) body.dataset.quoteFrom = o.quoteFrom;
+  if (o.forward) body.dataset.forward = JSON.stringify(o.forward);
   const reply = !!o.inReplyTo;
   const sel = selectEl(doc, ACCOUNTS, o.account || 'personal', reply);
   const fromRow = h(doc, 'div.field.from', { hidden: !(o.cc || o.bcc) }, h(doc, 'label'), sel, reply ? hidden('account', o.account || 'personal') : null);
@@ -388,6 +389,7 @@ function page(W, o) {
     x.open = (m, u) => { x.method = m; x.url = u; };
     x.send = (b) => { x.body = b; P.xhrs.push(x); };
     x.abort = () => { x.aborted = true; };
+    x.answer = (status, text) => { x.status = status; x.responseText = text; x.listeners.load(); };
     return x;
   }
   const win = {
@@ -973,6 +975,49 @@ test('the quote of what was shown takes the place of the text part\'s, which sta
   }
 });
 
+const FKEY = 'pneu:draft:forward:personal:m@x';
+const HEAD = '---------- Forwarded message ----------\nFrom: Priya <priya@x.example>\nSubject: Saturday\n\n';
+const forwarded = (o) => newCard(Object.assign({
+  key: 'forward:personal:m@x', subject: 'Fwd: Saturday', body: '\n' + HEAD + 'the **original**\n', quoteFrom: '/body/personal/m%40x',
+  forward: [{ from: '/part/personal/m%40x/3', name: 'a.pdf', type: 'application/pdf', size: 90 }, { from: '/part/personal/m%40x/4', name: 'b.png', type: 'image/png', size: 9 }],
+}, o));
+const copied = (n, name, type) => JSON.stringify({ id: n.repeat(64), name, type, size: 100, inline: false });
+
+test('a forward carries what was shown, unquoted, and its files by the server\'s own copy; untouched it is no draft', async () => {
+  const W = world();
+  const A = page(W, { card: forwarded() });
+  await W.answer('/body/personal/m%40x', 200, { html: 'the original', cids: {} });
+  assert.match(A.field('body').value, /^\n+---------- Forwarded message ----------\nFrom: .*\nSubject: Saturday\n\nthe original\n$/);
+  const box = '/outbox/' + PID.slice(1, 33);
+  assert.deepEqual([A.xhrs.length, A.xhrs[0].url], [1, box + '/part/personal/m%40x/3'], 'one at a time');
+  A.xhrs[0].answer(200, copied('a', 'a.pdf', 'application/pdf'));
+  assert.equal(A.xhrs[1].url, box + '/part/personal/m%40x/4');
+  A.xhrs[1].answer(200, copied('b', 'b.png', 'image/png'));
+  await W.advance(1000);
+  assert.equal(W.store.has(FKEY), false);
+  A.tap('button.cancel');
+  A.pagehide();
+  await W.advance(1000);
+  assert.deepEqual([A.went, A.sheets.length, W.store.has(FKEY)], [['replace /later'], 0, false]);
+});
+
+test('a forward\'s draft has its files, and opened again copies none of them anew', async () => {
+  const W = world();
+  const A = page(W, { card: forwarded() });
+  A.xhrs[0].answer(200, copied('a', 'a.pdf', 'application/pdf'));
+  A.type('to', 'sam@x.example');
+  await W.advance(1000);
+  assert.equal(A.sendOff(), true, 'not while a file is being copied');
+  A.xhrs[1].answer(404, '');
+  await W.advance(1000);
+  assert.equal(A.sendOff(), false);
+  assert.match(A.q('ul.files').textContent, /no longer in the mail/);
+  const d = W.draft(FKEY);
+  assert.deepEqual([d.to, d.files.map((f) => f.name + ' ' + (f.id || ''))], ['sam@x.example', ['a.pdf ' + 'a'.repeat(64), 'b.png ']]);
+  const B = page(W, { card: forwarded({ id: PID2 }) });
+  assert.deepEqual([B.xhrs.length, B.field('message_id').value, B.field('to').value], [0, PID, 'sam@x.example']);
+});
+
 test('Cancel on an untouched reply whose quote came by fetch leaves and stores nothing', async () => {
   const W = world();
   const A = page(W, { card: newCard({ key: 'reply:personal:m@x', inReplyTo: '<m@x>', subject: 'Re: Saturday', to: 'priya@x.example', body: '\nOn Fri, Priya wrote:\n', quoteFrom: '/quote/personal/m%40x' }) });
@@ -1536,25 +1581,44 @@ function cutApp(names) {
   }).join('\n');
 }
 
-test('the strip\'s Reply sheet: Reply opens the message\'s reply card, Reply All its ?all=1, by openCard', () => {
+test('the strip\'s Reply and the More sheet\'s Reply and Forward open the selected message\'s card, by openCard', () => {
   const opened = [], sheets = [];
-  const art = { dataset: { msgid: 'm%40x', account: 'work' } };
+  const button = { dataset: { act: 'reply' }, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  const all = { dataset: { msgid: 'm%40x', account: 'work', replyAll: '' } }, one = { dataset: { msgid: 'n%40x' } }, none = { dataset: {} };
+  const root = { dataset: { account: 'personal' }, querySelector: () => ({ textContent: 'Saturday' }) };
   const ctx = vm.createContext({
-    touch: Object.assign({}, touchJS, { sheet: (s) => sheets.push(s) }),
-    T: { root: { dataset: { account: 'personal' }, querySelector: () => ({ textContent: 'Saturday' }) }, items: [art], sel: 0 },
+    touch: Object.assign({}, touchJS, { sheet: (s) => sheets.push(s), setIcon: (b, n) => { b.ico = n; } }),
+    T: { root, items: [all, one, none], sel: 0 },
+    stripEl: { querySelector: () => button },
     cur: (c) => c.items[c.sel] || null,
     paneBusy: () => false,
+    threadState: () => ({ flagged: false }),
+    whenReady: (f) => f,
     subjectOf: (h) => h.textContent,
     touchReleased: () => {},
     Pneu: { compose: { openCard: (u) => opened.push(u) } },
     location: { set href(v) { opened.push('href ' + v); } },
   });
-  vm.runInContext(cutApp(['reply', 'openCompose', 'replySheet']) + '\nreplySheet();', ctx);
-  assert.equal(sheets.length, 1);
-  assert.deepEqual(sheets[0].items.map((i) => i.id), ['reply', 'reply-all']);
-  sheets[0].pick('reply');
-  sheets[0].pick('reply-all');
-  assert.deepEqual(opened, ['/reply/work/m%40x', '/reply/work/m%40x?all=1']);
+  vm.runInContext(cutApp(['answer', 'answerURL', 'replyVerb', 'replySync', 'openCompose', 'moreSheet']), ctx);
+  for (const [sel, want] of [
+    [0, ['reply-all', 'Reply All', '/reply/work/m%40x?all=1', 'reply,forward,star,unread,spam']],
+    [1, ['reply', 'Reply', '/reply/personal/n%40x', 'forward,star,unread,spam']],
+  ]) {
+    ctx.T.sel = sel;
+    vm.runInContext('replySync(); answer(replyVerb())(); moreSheet();', ctx);
+    const sheet = sheets.pop();
+    assert.deepEqual([button.ico, button.attrs['aria-label'], opened.pop(), sheet.items.map((i) => i.id).join()], want);
+    assert.equal(button.hidden, false);
+    // The sheet is about the message it opened on, whatever is selected since.
+    ctx.T.sel = 2;
+    sheet.pick('forward');
+    assert.equal(opened.pop(), want[2].replace('/reply/', '/forward/').replace('?all=1', ''));
+    sheet.pick('reply');
+    assert.equal(opened.pop(), want[2].replace('?all=1', ''));
+  }
+  vm.runInContext('replySync(); answer(replyVerb())();', ctx);
+  assert.equal(button.hidden, true);
+  assert.deepEqual(opened, []);
 });
 
 test('every hello of an online page\'s stream settles the phone\'s drafts, with a toast on a list or a thread', () => {

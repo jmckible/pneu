@@ -197,8 +197,8 @@ them here if they're wrong.
   Act: `a` archive · `A` the sweep: Noise's Trash all, Later's Clear
   (Later and Noise only; below) ·
   `t` or `#` trash · `!` spam · `s` star · `U` unread ·
-  `z` undo · `r` reply all · `R` reply · `w` or `c` write · `v` open in
-  Gmail (forward, block, RSVP live there) · `S` sync now · `/` search ·
+  `z` undo · `r` reply all · `R` reply · `F` forward · `w` or `c` write ·
+  `v` open in Gmail (block, RSVP live there) · `S` sync now · `/` search ·
   `?` key overlay · `m` attention (below; only on a row or thread its
   account's attention sorted, else it does nothing and `?` and the
   footer leave it out).
@@ -908,6 +908,16 @@ the fields does that. New mail in the thread comes in as it arrives, and
 isn't marked read. A thread that can't be loaded leaves the draft the
 window. A new message, and the phone, have no thread beside them.
 
+**Forward** (`F` on a thread, the phone's More sheet) opens the compose page
+on the selected message: To empty, `Fwd:` and the subject, and the message's
+text, whole and unquoted, under a "Forwarded message" block of its From,
+Date, Subject, To and Cc. A message shown as HTML goes as the text of what
+was shown, never its HTML (PLAN.md, 7). Its files come along as chips, each
+removable; the server copies them out of the mail, so the browser never
+fetches one to send it back. It names no In-Reply-To, so it starts a thread
+of its own, and From can be changed. Its draft is its own, apart from a
+reply to the same message; one left untouched isn't kept.
+
 **Files.** The paperclip beside Send opens the file picker; each file is a
 chip under the body with its name, size and a remove button, a thumbnail
 when it is a PNG, JPEG, GIF or WebP, and its progress while it uploads, one
@@ -1002,14 +1012,15 @@ twice. That happens inside lieer, beyond what pneu can see.
 
 **On the phone** (docs/phone-compose.md, sections 4, 8 and 9). Compose is
 a card of its own: no bar and no strip, a top bar of Cancel, the title (New
-Message, or the subject on a reply), a paperclip and Send (the accent
+Message, or the subject on a reply or a forward), a paperclip and Send (the accent
 arrow, off with no recipient, while a file uploads, and while a send or a
 check is out); then To, a folded "Cc/Bcc, From: <address>" row a tap opens
 (opened when Cc or Bcc has something), Subject, and the body, which grows.
 Suggestions are rows, the name over the address. A list's glass button at
 the bottom right (and the local inbox's) opens a new message; the thread's
-strip has Reply, a sheet of Reply and Reply All for the message `r`
-answers. Only Send's tap sends: no Enter, no Ctrl+Enter, no Escape.
+strip has one Reply for the message `r` answers, which opens its card at a
+tap: Reply All where that would reach anyone Reply wouldn't, else Reply. Its
+More sheet starts with Reply, when the strip's is Reply All, and Forward. Only Send's tap sends: no Enter, no Ctrl+Enter, no Escape.
 Cancel leaves at once when the draft is empty or unchanged, else asks:
 Delete Draft or Save Draft. The card rises from the page that opened it
 and falls back onto where it leaves for, with no motion under Reduce

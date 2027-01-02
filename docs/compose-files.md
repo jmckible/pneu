@@ -200,8 +200,13 @@ Nothing larger was tried: 25 MB is Gmail's own limit. So lieer needs no patch.
 2. Markers, drop and paste, and `related`, and the HTML-only quote without
    losing the undo history, now that a marker can be in the text.
 
-Forwarding stays out (PLAN.md), though a forward's attachments could be
-copied into the outbox.
+Forwarding was left out here and came after (2027-01-01): `GET /forward`
+only names the original's files, and the page, once it knows it has no draft
+of that forward, asks for each with `POST
+/outbox/{draft}/part/{account}/{msgid}/{n}`, whose answer is an upload's. The
+copies are the page's own fields until something is edited (`serverFiles`),
+so an untouched forward makes no draft; what it copied is the sweep's. A
+file past the limits is a chip that says so, never left out in silence.
 
 ## As built: piece 1
 

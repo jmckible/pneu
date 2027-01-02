@@ -4161,7 +4161,7 @@ body { margin: 0; font: 13px monospace; }
         // the mark is back on Trash.
         if (marked(D) !== 'trash') fails.push('once both answered the mark is on ' + (marked(D) || 'nothing'));
         const end = await moreOf(D, tap, sheet);
-        if (!end.startsWith('star:starred,unread:unread,')) fails.push('once both answered More offers ' + end);
+        if (!end.startsWith('forward:forward,star:starred,unread:unread,')) fails.push('once both answered More offers ' + end);
       });
 
     // The strip is icons, each named by its word, cloned from the one set,
@@ -4204,7 +4204,7 @@ body { margin: 0; font: 13px monospace; }
       await tap(moreBtn(D));
       if (!sheet()) throw new Error('More opened no sheet');
       const items = [...sheet().querySelectorAll('.items button[data-act]')].map((b) => b.textContent + ':' + ((b.querySelector('svg.ico') || {}).dataset || {}).ico).join();
-      if (items !== 'Star:starred,Mark unread:unread,Spam:spam,Attention…:inbox') fails.push('More offers ' + items);
+      if (items !== 'Forward:forward,Star:starred,Mark unread:unread,Spam:spam,Attention…:inbox') fails.push('More offers ' + items);
       const lvl = item('attention'), unread = item('unread');
       if (!lvl || W.getComputedStyle(lvl.querySelector('svg.ico')).color === W.getComputedStyle(unread.querySelector('svg.ico')).color) fails.push('the level is not set apart');
       await watch(fails, 'armed chooser', chooser, 2500, () => tap(lvl));
@@ -4271,7 +4271,7 @@ body { margin: 0; font: 13px monospace; }
       if (stripActs(D) !== ORDER || [...D.querySelectorAll('#strip button[data-act]')].some((b) => b.hidden)) fails.push('the strip is ' + stripActs(D));
       if (marked(D) !== 'archive') fails.push('unsorted: the mark is on ' + (marked(D) || 'nothing'));
       const acts = await moreOf(D, tap, sheet);
-      if (acts !== 'star:starred,unread:unread,spam:spam') fails.push('More offers ' + acts);
+      if (acts !== 'forward:forward,star:starred,unread:unread,spam:spam') fails.push('More offers ' + acts);
     });
 
     // No word from the server, or one that isn't Archive's or Trash's: no

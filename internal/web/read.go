@@ -725,10 +725,12 @@ type messageView struct {
 	Fold bool
 	// Unsub: the message has a List-Unsubscribe header, so the key bar
 	// shows X for it.
-	Unsub  bool
-	Text   template.HTML
-	Attach []attachView
-	Drive  []driveView // the thread's Drive files, on its newest message (thread sets it)
+	Unsub bool
+	Text  template.HTML
+	// ReplyAll: Reply All would reach more than Reply (the phone's strip).
+	ReplyAll bool
+	Attach   []attachView
+	Drive    []driveView // the thread's Drive files, on its newest message (thread sets it)
 }
 
 type attachView struct {
@@ -863,6 +865,17 @@ func (s *Server) thread(w http.ResponseWriter, r *http.Request) {
 // shows whole. phone: the page is the phone's, whose attachments are
 // what /part serves a phone (partInline, partView) and whose text body
 // is unwrapped to its width (unwrapLines).
+// mine is every account's address: notmuch reply leaves each out, the
+// account's own by user.primary_email and the others by user.other_email,
+// which pneu account add keeps.
+func (s *Server) mine() []string {
+	out := make([]string, len(s.Accounts))
+	for i, a := range s.Accounts {
+		out[i] = a.Email
+	}
+	return out
+}
+
 func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, phone bool) messageView {
 	esc := url.PathEscape(m.ID)
 	prefix := "/part/" + url.PathEscape(acct.Name) + "/" + esc + "/"
@@ -911,6 +924,7 @@ func (s *Server) messageView(acct notmuch.Account, m *notmuch.Message, fold, pho
 		Kind:     an.Kind,
 		Text:     an.Text,
 		Unsub:    unsub.HasList(acct.Maildir, m.Filename),
+		ReplyAll: replyAllAdds(m.Headers, s.mine()),
 	}
 	if an.Kind == "html" {
 		v.BodyURL = "/body/" + url.PathEscape(acct.Name) + "/" + esc

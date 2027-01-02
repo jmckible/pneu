@@ -60,7 +60,7 @@ func TestPhoneShell(t *testing.T) {
 	// data-phone on the root and the body, for the tokens, data-shell on
 	// the root, which touch.js waits on, and each static icon's name, which
 	// the list and the sheets clone them by; no other data-.
-	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "send", "undo"}
+	icons := []string{"archive", "trash", "starred", "unread", "read", "spam", "more", "now", "inbox", "later", "noise", "attach", "compose", "reply", "reply-all", "forward", "send", "undo"}
 	if strings.Count(body, "data-") != 3+len(icons) || !strings.Contains(body, `<html lang="en" data-phone data-shell>`) || !strings.Contains(body, `<body data-phone>`) {
 		t.Errorf("the shell's data attributes:\n%s", body)
 	}

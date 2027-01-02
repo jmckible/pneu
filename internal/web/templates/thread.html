@@ -4,7 +4,7 @@
 {{- if .Day}}
 <div class="day"><time datetime="{{.ISO}}">{{if .Gap}}<span class="gap">{{.Gap}}</span> · {{end}}{{.Rel}}</time></div>
 {{- end}}
-<article class="{{.Class}}" data-account="{{$.Account}}" data-msgid="{{.MsgID}}" data-depth="{{.Depth}}"{{if .Gmail}} data-gmail="{{.Gmail}}"{{end}}{{if .Unsub}} data-unsub{{end}}>
+<article class="{{.Class}}" data-account="{{$.Account}}" data-msgid="{{.MsgID}}" data-depth="{{.Depth}}"{{if .Gmail}} data-gmail="{{.Gmail}}"{{end}}{{if .Unsub}} data-unsub{{end}}{{if and $.Phone .ReplyAll}} data-reply-all{{end}}>
 <header>
 {{if $.Phone}}<span class="mono" aria-hidden="true">{{.Monogram}}{{if .Avatar}}<img alt="" src="{{.Avatar}}">{{end}}</span>{{end}}<div class="from"><span class="name">{{if .FromMe}}me{{else if .FromName}}{{.FromName}}{{else if $.Phone}}{{.FromAddr}}{{end}}</span>{{if .FromAddr}} <span class="addr">&lt;{{.FromAddr}}&gt;</span>{{end}}</div>
 {{- if .Snippet}}

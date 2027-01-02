@@ -95,9 +95,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   phone only by its own `Phone` or `PhoneOnly` flag, each one a choice
   docs/phone.md "As built: step 3b" names with its reason
   (`TestListenerRoutes` pins the three listeners' sets by name; never
-  `/open`, the reauth routes or `/theme.css`; compose, reply, `/send`,
+  `/open`, the reauth routes or `/theme.css`; compose, reply, forward, `/send`,
   `/send/settle`, the outbox and `/addresses` are on it by
-  docs/phone-compose.md, the two compose GETs as pages, `/send` answering
+  docs/phone-compose.md, the three compose GETs as pages, `/send` answering
   JSON only there and only to exactly one Accept field, exactly
   `application/json`). Both `/img` routes are on it since
   docs/trackers.md 4d: its mail frames have the desk's one image policy
@@ -159,7 +159,9 @@ Read it whole before the first edit there. Its rules bind as AGENTS.md's do.
   thread; only the mark moves (`data-usual`, the server's word, through
   touch.js `usual`), and what left the strip (Star, Mark unread,
   Attention…) is the More sheet's (docs/phone-native.md "The strip, for
-  the thumb"). Their
+  the thumb"). Reply there is one action, no sheet: Reply All where the
+  server's `data-reply-all` says it reaches more, else Reply; the More
+  sheet has the rest, Forward included (docs/phone-compose.md, 9). Their
   icons are one set (base.html `phone-icons`, each a `station-ico`),
   cloned by touch.js `icon`: never one built in JS or drawn a second
   time in the markup (docs/inbox.md "As built: 3"). The desk's

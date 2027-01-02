@@ -142,10 +142,14 @@ test('the thread\'s More: star or unstar, unread, spam where it may go, attentio
   assert.equal(ids('', { flagged: true, attn: 'never' }), 'unstar,unread,spam,attention');
   assert.equal(ids('trash', { attn: 'later' }), 'star,unread,attention', 'spam from Trash refused');
   assert.equal(ids('spam', {}), 'star,unread', 'spam in Spam is nothing');
+  // The ways to answer the strip isn't showing come first.
+  assert.equal(ids('', { reply: T.replyVerb(true) }), 'reply,forward,star,unread,spam');
+  assert.equal(ids('', { reply: T.replyVerb(false) }), 'forward,star,unread,spam', 'Reply is the strip\'s own');
+  assert.equal(ids('spam', { reply: 'reply' }), 'forward,star,unread');
   const icos = (st) => T.threadMore('', st).map((x) => x.id + ':' + x.ico).join();
   assert.equal(icos({ attn: 'later' }), 'star:starred,unread:unread,spam:spam,attention:later');
   assert.equal(icos({ flagged: true, attn: 'now' }), 'unstar:starred,unread:unread,spam:spam,attention:now');
-  for (const it of T.threadMore('', { attn: 'today' })) assert.equal(it.label, T.VERBS[it.id]);
+  for (const it of T.threadMore('', { attn: 'today', reply: 'reply-all' })) assert.equal(it.label, T.VERBS[it.id]);
 });
 
 test('usual: the server\'s word, Archive on a starred thread, nothing else', () => {
@@ -311,13 +315,13 @@ test('revealType: the card rises from the tap that opened it, and falls onto whe
   }
   assert.equal(T.cardPath('/compose'), true);
   assert.equal(T.cardPath('/reply/a/b'), true);
+  assert.equal(T.cardPath('/forward/a/b'), true);
   for (const p of ['/compose?account=a', '/reply/a', '/reply/a/b/c', '/composer', '/t/a/1f', null]) assert.equal(T.cardPath(p), false, String(p));
 });
 
-test('the thread\'s Reply sheet and the card\'s Cancel sheet: their words, and only theirs, are picked', () => {
-  assert.deepEqual(T.replyItems().map((x) => [x.id, x.label, x.ico]), [['reply', 'Reply', 'reply'], ['reply-all', 'Reply All', 'reply-all']]);
+test('the card\'s Cancel sheet: its words, and only its, are picked', () => {
   assert.deepEqual(T.draftItems().map((x) => [x.id, x.label, x.ico]), [['delete-draft', 'Delete Draft', ''], ['save-draft', 'Save Draft', '']]);
-  for (const x of [...T.replyItems(), ...T.draftItems()]) assert.equal(T.VERBS[x.id], x.label);
+  for (const x of T.draftItems()) assert.equal(T.VERBS[x.id], x.label);
 });
 
 test('traversal: a first reveal by its navigation\'s type, a later one (a restore) always', () => {

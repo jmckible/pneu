@@ -801,6 +801,9 @@ test('afterAnswer: sent deletes; maybe, changed, sent-no-copy keep the id; not-s
 test('parseKey and draftURL: a reply\'s card or a new message\'s, its parts escaped, no dot segment', () => {
   assert.deepEqual(C.parseKey('pneu:draft:compose:personal'), { kind: 'compose', account: 'personal', msgid: '' });
   assert.deepEqual(C.parseKey('pneu:draft:reply:personal:m@x:y'), { kind: 'reply', account: 'personal', msgid: 'm@x:y' });
+  assert.deepEqual(C.parseKey('pneu:draft:forward:personal:m@x:y'), { kind: 'forward', account: 'personal', msgid: 'm@x:y' });
+  assert.equal(C.draftURL('pneu:draft:forward:personal:a/b?c@x'), '/forward/personal/a%2Fb%3Fc%40x');
+  assert.equal(C.draftURL('pneu:draft:forward:personal:..'), '');
   assert.equal(C.parseKey('pneu:draft:other'), null);
   assert.equal(C.parseKey('pneu:sending'), null);
   assert.equal(C.draftURL('pneu:draft:compose:personal'), '/compose?account=personal');

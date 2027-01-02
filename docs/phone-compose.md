@@ -20,7 +20,8 @@ where a rule came from one.
   Send arrow at top right, To, then one "Cc/Bcc, From" row that opens
   into Cc, Bcc and From, then Subject, then the body. A glass compose
   button at the bottom right of the list, and Reply on the thread's
-  strip, which opens a sheet: Reply, Reply All.
+  strip, which opens a sheet: Reply, Reply All (until 2027-01-01;
+  section 9).
 - **Duplicates:** the server refuses a message identical to one the same
   account sent, or may have sent, in the last 24 hours, on the desk and
   the phone alike.
@@ -377,14 +378,23 @@ type tokens, fields at 16px or more so iOS doesn't zoom.
   `/compose?account=<…>` by the desk's default rule. In the shell it is a
   way off the page, so it is `move()`; the shell's document stays
   mail-free and the same for every phone.
-- **The thread's strip:** Reply (the arrow icon) opens a sheet, Reply and
-  Reply All, each to `/reply/<account>/<msgid>` for the message the
-  desk's `r` would answer, `?all=1` for Reply All.
+- **The thread's strip** (the owner's ruling, 2027-01-01, in place of a
+  sheet of Reply and Reply All): one Reply, which opens
+  `/reply/<account>/<msgid>` for the message the desk's `r` would answer
+  at a tap. It is Reply All (`?all=1`, its icon and name), his default,
+  where that would reach anyone Reply wouldn't: the server's word, by
+  notmuch reply's own rule (`replyAllAdds`, `data-reply-all` on the
+  phone's article; `TestReplyAllAddsAgrees` holds it to notmuch), his
+  other accounts not counted. It is drawn again as the selected message
+  changes (app.js `replySync`).
+- **The More sheet** starts with the ways to answer the strip isn't
+  showing: Reply, where the strip's is Reply All, and Forward
+  (`/forward/<account>/<msgid>`; SPEC.md, "Forward").
 - Nothing on a held row's sheet.
 
 ## Not in this build
 
-Unsubscribe; forward; inline images; composing in the shell without a
+Unsubscribe; forward (built since, 2027-01-01); inline images; composing in the shell without a
 connection (its button goes online; only an online page keeps a draft or
 settles one); a list of drafts (a saved draft reopens from Compose, or
 from Reply on its message, as on the desk).
@@ -749,13 +759,13 @@ and the shell's own 16-unit paperclip went with them.
   sheets: `TestShellTransitions`.
 - Images: `scripts/phoneshot` on the fixture (empty, light and dark, a
   reply, suggestions, files, sending, checking, the Cancel sheet, the
-  list's button, the strip and its Reply sheet).
+  list's button, the strip and its Reply).
 
 - The card's wiring, compose.js run whole in a vm against a fake DOM,
   two pages sharing one localStorage with its storage events, fetches
   answered by hand, a clock, visibility, pagehide and pageshow
   (web/card.test.js): each rule in "Review fixes" below names its test
-  there. app.js's Reply sheet and its hello are cut out of app.js and
+  there. app.js's Reply and its hello are cut out of app.js and
   run there too; the shell's compose button is web/shell.test.js's.
 - The card's CSS and the list's button: no `!important`, no literal
   colour, type tokens only, typing fields at 16px or more, the list's
@@ -876,7 +886,8 @@ that holds it (web/card.test.js unless named).
   settling from every hello and only on the phone: "every hello of an
   online page's stream settles…", "settling is the phone's…"; the quote:
   12; paste and drop: "a pasted or dropped file on the card is
-  attached…"; Reply against Reply All: "the strip's Reply sheet…"
+  attached…"; Reply against Reply All: "the strip's Reply and the
+  More sheet's…"
   (app.js's sheet is now the named `replySheet`); the shell's button
   and its handoff: "compose goes online to /compose…"; the desk's
   compose bytes: `TestDeskComposeGolden`; the CSS: `TestCardCSS`.

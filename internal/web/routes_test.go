@@ -321,7 +321,7 @@ func TestRouteTable(t *testing.T) {
 		if rt.Pairing && !rt.PhoneOnly {
 			t.Errorf("%s: a pairing route off the phone", key)
 		}
-		if _, ok := rt.Types[PolicyCompose]; ok && !slices.Contains([]string{"/compose", "/reply/{account}/{msgid}", "/send"}, rt.Pattern) {
+		if _, ok := rt.Types[PolicyCompose]; ok && !slices.Contains([]string{"/compose", "/reply/{account}/{msgid}", "/forward/{account}/{msgid}", "/send"}, rt.Pattern) {
 			t.Errorf("%s: compose class off the form's routes", key)
 		}
 		// JSON on the form's routes is /send's alone, for the phone's fetch

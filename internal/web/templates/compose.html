@@ -19,7 +19,7 @@
 <div class="field bcc"><label for="compose-bcc">Bcc</label><input id="compose-bcc" name="bcc" type="text" value="{{.Bcc}}" autocomplete="off" data-addresses="/addresses"></div>
 <div class="field subject"><label for="compose-subject">Subject</label><input id="compose-subject" name="subject" type="text" value="{{.Subject}}"></div>
 {{/* The parser drops one newline right after <textarea>; this one, so the body's own leading blank lines survive. */ -}}
-<textarea name="body" rows="20" spellcheck="true"{{if .QuoteFrom}} data-quote-from="{{.QuoteFrom}}"{{end}}>
+<textarea name="body" rows="20" spellcheck="true"{{if .QuoteFrom}} data-quote-from="{{.QuoteFrom}}"{{end}}{{if .Forward}} data-forward="{{.Forward}}"{{end}}>
 {{.Body}}</textarea>
 <ul class="files" aria-label="Attachments" hidden></ul>
 <input type="hidden" name="files" value="{{.Files}}" autocomplete="off">
@@ -42,7 +42,7 @@
 <form method="post" action="/send" data-draft-key="{{.DraftKey}}">
 <header class="top">
 <button type="button" class="cancel">Cancel</button>
-<h1 class="title">{{if .InReplyTo}}{{.Subject}}{{else}}New Message{{end}}</h1>
+<h1 class="title">{{if or .InReplyTo .Forward}}{{.Subject}}{{else}}New Message{{end}}</h1>
 <span class="acts"><button type="button" class="attach" aria-label="Attach files">{{template "phone-ico" "attach"}}</button><button type="button" class="send" aria-label="Send" disabled>{{template "phone-ico" "send"}}</button></span>
 </header>
 {{- if .Err}}
@@ -65,7 +65,7 @@
 {{- end}}
 </div>
 <div class="field subject"><label for="compose-subject">Subject:</label><input id="compose-subject" name="subject" type="text" value="{{.Subject}}"></div>
-<textarea name="body" rows="8" spellcheck="true" aria-label="Message"{{if .QuoteFrom}} data-quote-from="{{.QuoteFrom}}"{{end}}>
+<textarea name="body" rows="8" spellcheck="true" aria-label="Message"{{if .QuoteFrom}} data-quote-from="{{.QuoteFrom}}"{{end}}{{if .Forward}} data-forward="{{.Forward}}"{{end}}>
 {{.Body}}</textarea>
 <ul class="files" aria-label="Attachments" hidden></ul>
 </div>

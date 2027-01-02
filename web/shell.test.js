@@ -717,7 +717,7 @@ const MORE = '/?page=1';
 // is on.
 const STATIONS = ['/', '/later', '/noise', '/starred', '/sent', '/all', '/spam', '/trash'];
 const HIDDEN_IDS = ['list', 'note', 'more', 'erase', 'ask'];
-const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach', 'compose', 'reply', 'reply-all', 'send'];
+const ICONS = ['archive', 'trash', 'starred', 'unread', 'read', 'spam', 'more', 'now', 'inbox', 'later', 'noise', 'attach', 'compose', 'reply', 'reply-all', 'forward', 'send'];
 // The attributes the scripts may set, each with the values it may take:
 // on an element (shell-list.js's rows and folds, shell.js's own
 // elements) and on the root. A class is made of the list's names alone.

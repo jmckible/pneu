@@ -350,12 +350,12 @@
   };
 
   // VERBS are the sheet's words for each write; LEVEL the attention item.
-  // The last four aren't writes: the thread's Reply sheet and the card's
+  // The last five aren't writes: the thread's ways to answer and the card's
   // Cancel (docs/phone-compose.md, sections 8 and 9).
   var VERBS = {
     archive: 'Archive', trash: 'Trash', spam: 'Spam', star: 'Star', unstar: 'Unstar',
     unread: 'Mark unread', read: 'Mark read', attention: 'Attention…',
-    reply: 'Reply', 'reply-all': 'Reply All', 'delete-draft': 'Delete Draft', 'save-draft': 'Save Draft',
+    reply: 'Reply', 'reply-all': 'Reply All', forward: 'Forward', 'delete-draft': 'Delete Draft', 'save-draft': 'Save Draft',
   };
 
   // ICONS: each write's icon in the set, and the other controls' (the
@@ -364,7 +364,7 @@
   // struck bell for never).
   var ICONS = {
     archive: 'archive', trash: 'trash', spam: 'spam', star: 'starred', unstar: 'starred',
-    unread: 'unread', read: 'read', more: 'more', reply: 'reply', 'reply-all': 'reply-all',
+    unread: 'unread', read: 'read', more: 'more', reply: 'reply', 'reply-all': 'reply-all', forward: 'forward',
     attach: 'attach', compose: 'compose', send: 'send',
   };
   var LEVEL_ICONS = { now: 'now', today: 'inbox', later: 'later', never: 'noise' };
@@ -402,9 +402,15 @@
   // st the thread as drawn when the sheet opens ({flagged, attn: its
   // level while its account sorts it, whose icon Attention… shows}).
   // Spam only where the phone's page would send it, as rowActions.
+  // st.reply is the strip's Reply for the message it answers ('reply' or
+  // 'reply-all', '' with none): first here are the ways to answer it that
+  // the strip isn't showing.
   function threadMore(inView, st) {
     st = st || {};
-    var out = [item(st.flagged ? 'unstar' : 'star'), item('unread')];
+    var out = [];
+    if (st.reply === 'reply-all') out.push(item('reply'));
+    if (st.reply) out.push(item('forward'));
+    out.push(item(st.flagged ? 'unstar' : 'star'), item('unread'));
     if (!tri.skip('spam', inView, true)) out.push(item('spam'));
     if (st.attn) out.push(item('attention', levelIcon(st.attn)));
     return out;
@@ -440,9 +446,9 @@
     return view === 'inbox' ? 'later' : view === 'later' ? 'noise' : '';
   }
 
-  // replyItems is the thread's Reply sheet: Reply, then Reply All, each
-  // for the message the desk's r answers.
-  function replyItems() { return [item('reply'), item('reply-all')]; }
+  // replyVerb is the strip's one Reply: Reply All, his default, where it
+  // would reach anyone Reply wouldn't (all, the server's word), else Reply.
+  function replyVerb(all) { return all ? 'reply-all' : 'reply'; }
 
   // draftItems is the card's Cancel sheet, as iOS Mail's: Delete Draft
   // (the desk's Discard), then Save Draft; the sheet's own Cancel closes
@@ -488,10 +494,10 @@
   function aList(v) { return tri.fromURL(v) !== null; }
 
   // cardPath is whether path is compose's card's (docs/phone-compose.md,
-  // section 8): a new message or a reply, as app.js and the shell open
-  // them.
+  // section 8): a new message, a reply or a forward, as app.js and
+  // the shell open them.
   function cardPath(path) {
-    return typeof path === 'string' && (path === '/compose' || /^\/reply\/[^/?#]+\/[^/?#]+$/.test(path));
+    return typeof path === 'string' && (path === '/compose' || /^\/(?:reply|forward)\/[^/?#]+\/[^/?#]+$/.test(path));
   }
 
   // fallTo is the place a record says the card left for, when it is a
@@ -872,7 +878,7 @@
 
   var T = {
     HOLD_MS: HOLD_MS, SLOP_PX: SLOP_PX, CLICK_GUARD_MS: CLICK_GUARD_MS, LIFT_MS: LIFT_MS, EDGE_PX: EDGE_PX, Press: Press, swipes: swipes, letsGo: letsGo, Drag: Drag,
-    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, swipeRight: swipeRight, MOVES: MOVES, levelIcon: levelIcon, replyItems: replyItems, draftItems: draftItems, cardPath: cardPath,
+    VERBS: VERBS, ICONS: ICONS, rowActions: rowActions, threadMore: threadMore, usual: usual, swipeAct: swipeAct, swipeRight: swipeRight, MOVES: MOVES, levelIcon: levelIcon, replyVerb: replyVerb, draftItems: draftItems, cardPath: cardPath,
     doneText: doneText, FROM_KEY: FROM_KEY, POP_KEY: POP_KEY, POP_MS: POP_MS, SHELL_KEY: SHELL_KEY, revealType: revealType, viewNote: viewNote, viewOf: viewOf, HEADS: HEADS, noteFrom: noteFrom, cameFrom: cameFrom,
     traversal: traversal, pageDy: pageDy, laterWords: laterWords, clearBadge: clearBadge,
     Pull: Pull, PULL_PX: PULL_PX, LOOP_MS: LOOP_MS, ENDING_MS: ENDING_MS, whole: whole, pastTitle: pastTitle,

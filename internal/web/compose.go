@@ -99,7 +99,8 @@ type composePage struct {
 	Files      string // the manifest (parseManifest) as the form posted it, for a re-render
 	QuoteFrom  string // original shown as HTML: /body URL the browser quotes from
 	Beside     string // the thread replied to, /t/<account>/<thread>: the desk shows it beside the draft
-	DraftKey   string // localStorage key: reply:<account>:<msgid> or compose:<account>, the account it was opened under
+	Forward    string // a forward's files as JSON ([]forwardFile), which the page copies into its outbox; "" when not a forward
+	DraftKey   string // localStorage key: reply:<account>:<msgid>, forward:<account>:<msgid> or compose:<account>, the account it was opened under
 	Err        string
 }
 
@@ -136,7 +137,7 @@ func (s *Server) composeAccounts(ctx context.Context, selected string) []compose
 
 func (s *Server) renderCompose(w http.ResponseWriter, r *http.Request, status int, data composePage) {
 	title := "Compose"
-	if data.InReplyTo != "" {
+	if data.InReplyTo != "" || data.Forward != "" {
 		title = data.Subject
 	}
 	data.Page = s.page(r, title, "", s.viewLabel()) // no list or thread to reconcile; labeled all the same
@@ -184,6 +185,16 @@ func draftKey(account, inReplyTo string) string {
 		return "reply:" + account + ":" + strings.TrimSuffix(strings.TrimPrefix(inReplyTo, "<"), ">")
 	}
 	return "compose:" + account
+}
+
+// forwardKey is the draft key of a forward of message id: its own, so it
+// never takes the place of a reply to that message or of a new one.
+func forwardKey(account, id string) string { return "forward:" + account + ":" + id }
+
+// isForwardKey reports whether key is some message's forwardKey under account.
+func isForwardKey(key, account string) bool {
+	id, ok := strings.CutPrefix(key, forwardKey(account, ""))
+	return ok && validID(id)
 }
 
 // reply handles GET /reply/{account}/{msgid}[?all=1].
@@ -241,6 +252,130 @@ func replyRefs(h notmuch.ReplyHeaders, id string) (inReplyTo, refs string) {
 	return inReplyTo, strings.Join(toks, " ")
 }
 
+// forwardFile is a file of the message a forward carries, as its page is
+// given it: From is the part's path, which under the draft's outbox copies
+// it there (outboxCopy). Size is about what it will be; the copy's answer
+// says.
+type forwardFile struct {
+	From string `json:"from"`
+	Name string `json:"name"`
+	Type string `json:"type"`
+	Size int64  `json:"size"`
+}
+
+// forward handles GET /forward/{account}/{msgid}: a new message with the
+// original's text under a header block, unquoted, and its files. It has no
+// In-Reply-To, so it starts a thread of its own and From can be changed.
+// The files are only named here: the page asks for the copies by POST, once
+// it knows it has no draft of this forward already.
+func (s *Server) forward(w http.ResponseWriter, r *http.Request) {
+	acct, m, ok := s.message(w, r)
+	if !ok {
+		return
+	}
+	plain, html := textOf(&m)
+	// A header's own line break (an encoded one decodes to it) would end
+	// the block early.
+	h := map[string]string{}
+	for k, v := range m.Headers {
+		h[k] = strings.Join(strings.Fields(v), " ")
+	}
+	data := composePage{
+		Account:  acct.Name,
+		Subject:  forwardSubject(h["Subject"]),
+		Body:     "\n" + forwardHeader(h) + forwardText(plain),
+		DraftKey: forwardKey(acct.Name, m.ID),
+	}
+	base := url.PathEscape(acct.Name) + "/" + url.PathEscape(m.ID)
+	if html {
+		data.QuoteFrom = "/body/" + base
+	}
+	files := []forwardFile{}
+	for _, a := range analyze(&m).Attachments {
+		size := int64(0)
+		if p := findPart(&m, a.Part); p != nil {
+			if size = p.ContentLength; strings.EqualFold(p.ContentTransferEncoding, "base64") {
+				size = size / 4 * 3
+			}
+		}
+		files = append(files, forwardFile{From: "/part/" + base + "/" + strconv.Itoa(a.Part), Name: fileName(a.Name), Type: fileType(a.Type), Size: size})
+	}
+	b, err := json.Marshal(files)
+	if err != nil {
+		http.Error(w, "forward failed", http.StatusInternalServerError)
+		return
+	}
+	data.Forward = string(b)
+	s.renderCompose(w, r, http.StatusOK, data)
+}
+
+var (
+	forwardedRE = regexp.MustCompile(`(?i)^fwd?\s*:`)
+	repliedRE   = regexp.MustCompile(`(?i)^(?:re\s*:\s*)+`)
+)
+
+// forwardSubject is "Fwd: " and the subject, one prefix in all.
+func forwardSubject(s string) string {
+	if forwardedRE.MatchString(s) {
+		return s
+	}
+	return strings.TrimSpace("Fwd: " + repliedRE.ReplaceAllString(s, ""))
+}
+
+// forwardText is the original's text/plain as a forward carries it: whole,
+// its signature too, since it is the message and not a quote of it.
+func forwardText(s string) string {
+	s = strings.TrimRight(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n"), "\n \t")
+	if s == "" {
+		return ""
+	}
+	return s + "\n"
+}
+
+// replyAllAdds reports whether Reply All to a message with headers h would
+// reach anyone Reply wouldn't, by notmuch reply's own rule: of the sender
+// (Reply-To, unless it only repeats a recipient, as a list's does; else
+// From), To, Cc and Bcc, Reply takes the first that names anyone but me,
+// and Reply All takes them all. A list that can't be read counts as more.
+func replyAllAdds(h map[string]string, mine []string) bool {
+	bad := false
+	addrs := func(k string) []string {
+		if strings.TrimSpace(h[k]) == "" {
+			return nil
+		}
+		as, err := mail.ParseAddressList(h[k])
+		if err != nil {
+			// "undisclosed-recipients:;" is an empty group, and nobody.
+			bad = bad || strings.Contains(h[k], "@")
+			return nil
+		}
+		out := make([]string, len(as))
+		for i, a := range as {
+			out[i] = strings.ToLower(a.Address)
+		}
+		return out
+	}
+	to, cc := addrs("To"), addrs("Cc")
+	sender := addrs("Reply-To")
+	if len(sender) == 0 || len(sender) == 1 && (slices.Contains(to, sender[0]) || slices.Contains(cc, sender[0])) {
+		sender = addrs("From")
+	}
+	var reply []string
+	for _, list := range [][]string{sender, to, cc, addrs("Bcc")} {
+		list = slices.DeleteFunc(list, func(a string) bool {
+			return slices.ContainsFunc(mine, func(m string) bool { return strings.EqualFold(m, a) })
+		})
+		if reply == nil && len(list) > 0 {
+			reply = list
+			continue
+		}
+		if slices.ContainsFunc(list, func(a string) bool { return !slices.Contains(reply, a) }) {
+			return true
+		}
+	}
+	return bad
+}
+
 // compose handles GET /compose[?account=name].
 func (s *Server) compose(w http.ResponseWriter, r *http.Request) {
 	name := r.URL.Query().Get("account")
@@ -273,6 +408,13 @@ func attribution(m *notmuch.Message) string {
 // browser quotes from the sanitized DOM in place of this text, which stays
 // when it can't.
 func quoteOf(m *notmuch.Message) (quote string, html bool) {
+	plain, html := textOf(m)
+	return quoteText(plain), html
+}
+
+// textOf is the original's text/plain body, "" for none, and whether it is
+// shown as HTML.
+func textOf(m *notmuch.Message) (text string, html bool) {
 	var plain *notmuch.Part
 	var walk func(parts []notmuch.Part)
 	walk = func(parts []notmuch.Part) { // multiparts only: never into an embedded message
@@ -297,7 +439,7 @@ func quoteOf(m *notmuch.Message) (quote string, html bool) {
 	if plain == nil {
 		return "", html
 	}
-	return quoteText(plain.Content), html
+	return plain.Content, html
 }
 
 func quoteText(s string) string {
@@ -404,7 +546,9 @@ func (s *Server) sendForm(f url.Values) composePage {
 	}
 	// The draft stays where it was opened, whatever From says now: under the
 	// new account's key it would overwrite that account's own.
-	if key := f.Get("draft_key"); slices.ContainsFunc(s.Accounts, func(a notmuch.Account) bool { return key == draftKey(a.Name, data.InReplyTo) }) {
+	if key := f.Get("draft_key"); slices.ContainsFunc(s.Accounts, func(a notmuch.Account) bool {
+		return key == draftKey(a.Name, data.InReplyTo) || data.InReplyTo == "" && isForwardKey(key, a.Name)
+	}) {
 		data.DraftKey = key
 	}
 	if !generatedIDRE.MatchString(data.MessageID) {

@@ -113,6 +113,7 @@
     el.classList.add('selected');
     if (c === L && L.cursor && how !== 'keep') L.cursor.to(el, how);
     if (c === T) { syncMark(was); syncMark(el); } // the highlight shows on the cursor only
+    if (c === T && touch) replySync();
     syncKeybar();
     if (c === L) {
       storage(function (s) {
@@ -3351,6 +3352,7 @@
       ['S', 'Sync now'],
       ['r', 'Reply all (thread)'],
       ['R', 'Reply to sender (thread)'],
+      ['F', 'Forward (thread)'],
       ['w, c', 'Write'],
       ['v', 'Open in Gmail (new tab)'],
       ['X', 'Unsubscribe (headers only) · y confirms'],
@@ -3575,27 +3577,32 @@
   // ---- reply / compose ----------------------------------------------------
   // The compose page itself is compose.js; these only navigate to it.
 
-  function reply(all) {
+  function reply(all) { return answer(all ? 'reply-all' : 'reply'); }
+
+  // answer opens the card or page that answers the selected message:
+  // verb is 'reply', 'reply-all' or 'forward'.
+  function answer(verb) {
     return function () {
-      var a = cur(T);
-      if (!a || !a.dataset.msgid || paneBusy()) return;
-      if (!touch) keepPlace(a);
-      // data-msgid is already url.PathEscape'd by the server.
-      openCompose('/reply/' + encodeURIComponent(a.dataset.account || T.root.dataset.account) +
-        '/' + a.dataset.msgid + (all ? '?all=1' : ''));
+      var url = answerURL(cur(T), verb);
+      if (!url || paneBusy()) return;
+      if (!touch && verb !== 'forward') keepPlace(cur(T)); // a forward has no thread beside it
+      openCompose(url);
     };
   }
 
-  // replySheet is the strip's Reply: Reply and Reply All, for the message
-  // the desk's r answers.
-  function replySheet() {
-    touch.sheet({
-      label: 'Reply',
-      title: subjectOf(T.root.querySelector(':scope > h1')),
-      items: touch.replyItems(),
-      pick: function (pick) { reply(pick === 'reply-all')(); },
-      closed: touchReleased,
-    });
+  // answerURL is that page's path for message a, or '' with none.
+  function answerURL(a, verb) {
+    if (!a || !a.dataset.msgid) return '';
+    // data-msgid is already url.PathEscape'd by the server.
+    return (verb === 'forward' ? '/forward/' : '/reply/') + encodeURIComponent(a.dataset.account || T.root.dataset.account) +
+      '/' + a.dataset.msgid + (verb === 'reply-all' ? '?all=1' : '');
+  }
+
+  // replyVerb is what the strip's Reply does for the message the desk's r
+  // answers: 'reply-all', 'reply', or '' with no message.
+  function replyVerb() {
+    var a = cur(T);
+    return a && a.dataset.msgid ? touch.replyVerb('replyAll' in a.dataset) : '';
   }
 
   // openCompose goes to compose; on the phone, to its card, which rises
@@ -3792,6 +3799,7 @@
       U: whenReady(threadUnread),
       r: reply(true),
       R: reply(false),
+      F: answer('forward'),
       v: openGmail,
       f: viewAttachments,
       X: unsubscribe,
@@ -5053,6 +5061,18 @@
     attnSet({ kind: 'list', el: row, account: data.account, thread: row.dataset.thread, ids: data.msgids, level: row.dataset.attn, by: row.dataset.attnBy }, level);
   }
 
+  // replySync draws the strip's Reply for the selected message: as it
+  // moves, and with the rest of the strip.
+  function replySync() {
+    var b = stripEl && T.root && stripEl.querySelector('button[data-act=reply]');
+    if (!b) return;
+    var verb = replyVerb();
+    b.hidden = !verb;
+    if (!verb) return;
+    touch.setIcon(b, touch.ICONS[verb]);
+    b.setAttribute('aria-label', touch.VERBS[verb]);
+  }
+
   var barEl = touch ? document.getElementById('bar') : null;
   var stripEl = touch ? document.getElementById('strip') : null;
 
@@ -5066,12 +5086,13 @@
     var root = T.root, inView = root.dataset.in || '';
     var flagged = threadState(T.items).flagged;
     var u = touch.usual(root.dataset.usual, flagged);
+    replySync();
     Array.prototype.forEach.call(stripEl.querySelectorAll('button[data-act]'), function (b) {
       var act = b.dataset.act;
+      if (act === 'reply') return;
       if (act === 'archive') b.hidden = inView === 'trash' || inView === 'spam';
       else if (act === 'trash') b.hidden = !!tri && !!tri.skip('trash', inView, true);
-      else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView, { flagged: flagged }).length;
-      else if (act === 'reply') b.hidden = !cur(T) || !cur(T).dataset.msgid;
+      else if (act === 'more') b.hidden = !!tri && !touch.threadMore(inView, { flagged: flagged, reply: replyVerb() }).length;
       b.toggleAttribute('data-usual', (act === 'archive' || act === 'trash') && act === u && !b.hidden);
       touch.setIcon(b, touch.ICONS[act]);
     });
@@ -5082,27 +5103,30 @@
     if (!b || !T.root) return;
     var act = b.dataset.act;
     if (act === 'archive' || act === 'trash') whenReady(function () { threadRemove(act); })();
-    else if (act === 'reply') replySheet();
+    else if (act === 'reply') { if (replyVerb()) answer(replyVerb())(); }
     else if (act === 'more') whenReady(moreSheet)();
   });
 
-  // moreSheet is the thread's More sheet: Star or Unstar, Mark unread,
-  // Spam and Attention…, read off the page as it is when it opens. A
-  // star does what its item said, on the messages the page showed then
+  // moreSheet is the thread's More sheet: Reply, where the strip's is Reply
+  // All, and Forward, for the message selected as it opens; then Star or
+  // Unstar, Mark unread, Spam and Attention…, read off the page then too.
+  // A star does what its item said, on the messages the page showed then
   // (threadStar's snap), whatever a refetch draws before the pick.
   function moreSheet() {
     var root = T.root;
     if (!root) return;
     var flagged = threadState(T.items).flagged;
     var level = Pneu.attn ? Pneu.attn.level(root.dataset.attn) : null;
+    var msg = cur(T);
     var snap = { verb: flagged ? 'unstar' : 'star', root: root, arts: T.items, msgids: root.dataset.msgids };
     touch.sheet({
       label: 'More actions',
       title: subjectOf(root.querySelector(':scope > h1')),
-      items: touch.threadMore(root.dataset.in || '', { flagged: flagged, attn: level || '' }),
+      items: touch.threadMore(root.dataset.in || '', { flagged: flagged, attn: level || '', reply: replyVerb() }),
       closed: touchReleased,
       pick: function (pick) {
-        if (pick === 'star' || pick === 'unstar') whenReady(function () { threadStar(snap); })();
+        if (pick === 'reply' || pick === 'forward') openCompose(answerURL(msg, pick));
+        else if (pick === 'star' || pick === 'unstar') whenReady(function () { threadStar(snap); })();
         else if (pick === 'unread') whenReady(threadUnread)();
         else if (pick === 'spam') threadRemove('spam');
         else if (pick === 'attention') whenReady(function () { attnChoose(null, 'thread'); })();

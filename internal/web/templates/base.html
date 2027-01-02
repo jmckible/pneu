@@ -96,7 +96,7 @@
 {{if .View}}<div id="controls">
 {{template "phone-controls" .}}
 </div>
-{{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="reply" aria-label="Reply" aria-haspopup="dialog"></button></nav>
+{{else if not .Compose}}<nav id="strip" aria-label="Thread actions"><button type="button" data-act="more" aria-label="More" aria-haspopup="dialog"></button><button type="button" data-act="archive" aria-label="Archive"></button><button type="button" data-act="trash" aria-label="Trash"></button><button type="button" data-act="reply" aria-label="Reply"></button></nav>
 {{end}}{{template "phone-icons"}}{{end}}
 {{/* The phone's one icon set (docs/inbox.md "As built: 3"): touch.js
    icon clones from it into the thread's strip and the sheets, and
@@ -106,7 +106,7 @@
 {{define "phone-icon-set"}}
 {{- template "phone-ico" "archive"}}{{template "phone-ico" "trash"}}{{template "phone-ico" "starred"}}{{template "phone-ico" "unread"}}{{template "phone-ico" "read"}}{{template "phone-ico" "spam"}}{{template "phone-ico" "more"}}
 {{- template "phone-ico" "now"}}{{template "phone-ico" "inbox"}}{{template "phone-ico" "later"}}{{template "phone-ico" "noise"}}
-{{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "send"}}{{template "undo-ring"}}{{end}}
+{{- template "phone-ico" "attach"}}{{template "phone-ico" "compose"}}{{template "phone-ico" "reply"}}{{template "phone-ico" "reply-all"}}{{template "phone-ico" "forward"}}{{template "phone-ico" "send"}}{{template "undo-ring"}}{{end}}
 {{/* The toast's ring (toast.js), which is its undo icon: an arrow round
    counterclockwise, its track, its tail (shortened as the time to undo
    runs out) and its head, in that order, each path known by its place. */}}
@@ -142,7 +142,7 @@
    "now" is no station's: Inbox's Now section, Noise's bell unstruck.
    archive, unread, read and more are no station's either: the phone's
    actions (phone-icons), as are attach (the paperclip, a row's in the
-   local inbox and the card's), compose, reply, reply-all and send
+   local inbox and the card's), compose, reply, reply-all, forward and send
    (docs/phone-compose.md), and menu, the phone's capsule's views. */}}
 {{define "station-ico"}}<g fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round">
 {{- if eq . "menu"}}<path d="M2 3.6h10"/><path d="M2 7h10"/><path d="M2 10.4h10"/>
@@ -162,6 +162,7 @@
 {{- else if eq . "attach"}}<path transform="scale(.875)" stroke-width="1.4" d="M13.5 7.5 8 13a3.5 3.5 0 0 1-5-5l6-6a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.2 1.2 0 0 1-1.7-1.7L10 4.2"/>
 {{- else if eq . "compose"}}<path d="M12.2 7.6v3.9a1 1 0 0 1-1 1H2.5a1 1 0 0 1-1-1V2.8a1 1 0 0 1 1-1h3.9"/><path d="M10.4 1.4a1.27 1.27 0 0 1 1.8 1.8L7 8.4l-2.4.6.6-2.4z"/>
 {{- else if eq . "reply"}}<path d="M5.4 3.2 1.8 6.8l3.6 3.6"/><path d="M1.8 6.8h6.4a4 4 0 0 1 4 4v.8"/>
+{{- else if eq . "forward"}}<path d="M8.6 3.2 12.2 6.8l-3.6 3.6"/><path d="M12.2 6.8H5.8a4 4 0 0 0-4 4v.8"/>
 {{- else if eq . "reply-all"}}<path d="M4.4 3.2.8 6.8l3.6 3.6"/><path d="M7.4 3.2 3.8 6.8l3.6 3.6"/><path d="M3.8 6.8h4.6a4 4 0 0 1 4 4v.8"/>
 {{- else if eq . "send"}}<path d="M7 12.2V2"/><path d="M2.8 6.2 7 2l4.2 4.2"/>
 {{- end}}</g>{{end}}

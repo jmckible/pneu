@@ -511,6 +511,41 @@ func (s *Server) outboxPut(w http.ResponseWriter, r *http.Request) {
 	tagJSON(w, http.StatusOK, fileEntry{ID: id, Name: fileName(r.URL.Query().Get("name")), Type: typ, Size: size})
 }
 
+// outboxCopy handles POST /outbox/{draft}/part/{account}/{msgid}/{n}: a
+// forwarded message's file, copied from the mail as if it had been
+// uploaded, so the browser never fetches it to send it back. The answer is
+// outboxPut's.
+func (s *Server) outboxCopy(w http.ResponseWriter, r *http.Request) {
+	draft, ok := s.draftPath(w, r)
+	if !ok {
+		return
+	}
+	_, _, p, body, ct, ok := s.loadPart(w, r)
+	if !ok {
+		return
+	}
+	if len(body) > maxFilesBytes {
+		http.Error(w, "too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	id, typ, size, err := s.Outbox.put(draft, bytes.NewReader(body))
+	if err != nil {
+		log.Printf("outbox: copy: %s", causeOf(err))
+		http.Error(w, "pneu couldn't store the file", http.StatusInternalServerError)
+		return
+	}
+	if typ == "" {
+		if typ = fileType(ct); slices.Contains(rasterTypes, typ) {
+			typ = octetStream // the bytes say otherwise
+		}
+	}
+	name := partName(p)
+	if lowerType(p) == "message/rfc822" {
+		name = emlName(p)
+	}
+	tagJSON(w, http.StatusOK, fileEntry{ID: id, Name: fileName(name), Type: typ, Size: size})
+}
+
 // outboxHeld handles GET /outbox/{draft}: the ids held.
 func (s *Server) outboxHeld(w http.ResponseWriter, r *http.Request) {
 	draft, ok := s.draftPath(w, r)

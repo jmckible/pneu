@@ -607,7 +607,9 @@ second from the left, was the one he reached for and missed.
   cramped corner. They never trade places, whatever the mail: a thumb
   learns places, and a strip that reordered itself by a guess would
   make every misjudged mail a wrong tap. With the order fixed, a
-  misjudgement costs only a mark in the wrong place.
+  misjudgement costs only a mark in the wrong place. Reply's place is
+  Reply All's where there is anyone else to reach
+  (docs/phone-compose.md, 9).
 - **The mark** is a filled circle (`--fill`, 44px) behind the icon of
   whichever of Archive and Trash this mail usually gets. Only the mark
   moves. The server says which, as fixed words from attention's enums

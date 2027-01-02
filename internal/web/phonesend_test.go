@@ -871,7 +871,7 @@ func TestPhoneComposePages(t *testing.T) {
 	t.Parallel()
 	fx := newTagFixture(t)
 	h := fx.s.PhoneHandler(pairedPhone())
-	for _, target := range []string{"/compose?account=personal", "/reply/personal/" + url.PathEscape(cabin3), "/reply/personal/" + url.PathEscape(cabin3) + "?all=1"} {
+	for _, target := range []string{"/compose?account=personal", "/reply/personal/" + url.PathEscape(cabin3), "/reply/personal/" + url.PathEscape(cabin3) + "?all=1", "/forward/personal/" + url.PathEscape(cabin3)} {
 		for _, nav := range []bool{false, true} {
 			mods := []func(*http.Request){withPhoneCookie(phoneToken)}
 			if nav {
@@ -903,6 +903,8 @@ func card(t *testing.T, target, body string) {
 	title := "New Message"
 	if reply {
 		title = "Re: Cabin weekend in October?"
+	} else if strings.HasPrefix(target, "/forward/") {
+		title = "Fwd: Cabin weekend in October?"
 	}
 	for _, want := range []string{
 		`<main class="compose card">`,

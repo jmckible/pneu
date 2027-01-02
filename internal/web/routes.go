@@ -233,6 +233,7 @@ var Routes = []Route{
 	// on the phone by docs/phone-compose.md: the phone writes as the desk
 	// does, through the same send log.
 	{Method: "GET", Pattern: "/reply/{account}/{msgid}", Phone: true, Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).reply)},
+	{Method: "GET", Pattern: "/forward/{account}/{msgid}", Phone: true, Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).forward)},
 	{Method: "GET", Pattern: "/compose", Phone: true, Types: composeTypes, Cache: CacheNoStore, Handler: handler((*Server).compose)},
 	// Answers with the re-rendered form, or a bodiless redirect to the sent
 	// message; the phone's fetch, JSON (sendJSON). SendWait for the account
@@ -247,6 +248,7 @@ var Routes = []Route{
 	// listener, its deadlines too); the ids a draft holds; its discard;
 	// and a chip's thumbnail, under /img's rules.
 	{Method: "POST", Pattern: "/outbox/{draft}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: 10 * time.Minute, Handler: handler((*Server).outboxPut)},
+	{Method: "POST", Pattern: "/outbox/{draft}/part/{account}/{msgid}/{n}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Wait: time.Minute, Handler: handler((*Server).outboxCopy)},
 	{Method: "GET", Pattern: "/outbox/{draft}", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxHeld)},
 	{Method: "POST", Pattern: "/outbox/{draft}/discard", Phone: true, Types: jsonTypes, Cache: CacheNoStore, Handler: handler((*Server).outboxDiscard)},
 	{Method: "GET", Pattern: "/outbox/{draft}/{id}", Phone: true, Types: imgTypes, Dest: DestImage, Cache: CacheNoStore, Handler: handler((*Server).outboxFile)},

@@ -814,18 +814,18 @@
 
   // parseKey reads a draft's storage key: {kind, account, msgid}, or null.
   function parseKey(key) {
-    var m = /^pneu:draft:(compose):([^:]+)$|^pneu:draft:(reply):([^:]+):(.+)$/.exec(String(key));
+    var m = /^pneu:draft:(compose):([^:]+)$|^pneu:draft:(reply|forward):([^:]+):(.+)$/.exec(String(key));
     if (!m) return null;
-    return m[1] ? { kind: 'compose', account: m[2], msgid: '' } : { kind: 'reply', account: m[4], msgid: m[5] };
+    return m[1] ? { kind: 'compose', account: m[2], msgid: '' } : { kind: m[3], account: m[4], msgid: m[5] };
   }
 
-  // draftURL is the card a draft opens in: a reply's, or a new message's
-  // under its account.
+  // draftURL is the card a draft opens in: a reply's, a forward's, or a
+  // new message's under its account.
   function draftURL(key) {
     var k = parseKey(key);
     // A dot segment would resolve to another path than the card's.
     if (!k || /^\.\.?$/.test(k.account) || /^\.\.?$/.test(k.msgid)) return '';
-    return k.kind === 'reply' ? '/reply/' + encodeURIComponent(k.account) + '/' + encodeURIComponent(k.msgid) : '/compose?account=' + encodeURIComponent(k.account);
+    return k.kind !== 'compose' ? '/' + k.kind + '/' + encodeURIComponent(k.account) + '/' + encodeURIComponent(k.msgid) : '/compose?account=' + encodeURIComponent(k.account);
   }
 
   // cardFields is the form the phone posts for draft d under key, to /send
@@ -2042,7 +2042,10 @@
     // The page comes with the quote of its text/plain part, if it has one;
     // what was shown takes its place, or it stays if that can't be had.
 
-    var quoteFrom = bodyEl.dataset.quoteFrom;
+    // A forward's is the message itself, unquoted, under its header block.
+
+    var quoteFrom = bodyEl.dataset.quoteFrom, forwarding = bodyEl.dataset.forward !== undefined;
+    function headEnd(s) { return forwarding ? s.indexOf('\n\n') + 2 : s.indexOf('\n') + 1; }
     if (quoteFrom && !restored && !hadError && !pending) {
       var tail = bodyEl.defaultValue.replace(/^\n+/, ''); // the attribution line and the text part's quote
       fetch(quoteFrom, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
@@ -2058,10 +2061,11 @@
           var built = Pneu.assembleMailDocument(data.html || '', data.cids || {},
             document.body.dataset.origin || location.origin);
           var doc = new DOMParser().parseFromString(built.srcdoc, 'text/html');
-          var q = quote(htmlToText(doc.body));
+          var shown = htmlToText(doc.body);
+          var q = forwarding ? shown && shown + '\n' : quote(shown);
           if (q) afterModal(function () { requote(q); });
         })
-        .catch(function (err) { if (tail.indexOf('\n>') < 0) flash('Could not quote the original: ' + err.message, 'error'); });
+        .catch(function (err) { if (!tail.slice(headEnd(tail)).trim()) flash('Could not quote the original: ' + err.message, 'error'); });
     }
     function requote(q) {
       // Restored since, from the cache; or a send has been tried, or ever
@@ -2072,7 +2076,7 @@
       // Untouched, or typed into above the attribution only.
       if (v !== bodyEl.defaultValue && v.slice(-tail.length) !== tail) return;
       var a = bodyEl.selectionStart, b = bodyEl.selectionEnd, top = bodyEl.scrollTop;
-      var at = v.length - tail.length, text = tail.slice(0, tail.indexOf('\n') + 1) + q;
+      var at = v.length - tail.length, text = tail.slice(0, headEnd(tail)) + q;
       if (text === tail) return;
       if (touched) edit(at, v.length, text);
       else bodyEl.value = v.slice(0, at) + text;
@@ -2250,6 +2254,7 @@
       function done(status) {
         if (!upload || upload.xhr !== xhr) return; // removed, discarded, or the page was left
         upload = null;
+        var untouched = f.from && card && opened && sameFields(current(), opened);
         var got = status === 200 ? parseFiles('[' + xhr.responseText + ']')[0] : null;
         // The marker has the name it was sent under, and the server may take
         // only an image there.
@@ -2263,11 +2268,16 @@
           f.file = null;
         } else {
           f.state = 'failed';
-          f.why = other ? 'the server didn’t take it as this image' : uploadError(status, xhr.responseText);
+          f.why = other ? 'the server didn’t take it as this image' :
+            f.from && status === 404 ? 'it’s no longer in the mail' : uploadError(status, xhr.responseText);
         }
+        // A forward's own file, come for a page with no draft, makes none.
+        if (untouched) opened = current();
         drawChip(f);
-        dirty = true;
-        save();
+        if (!f.from || had) {
+          dirty = true;
+          save();
+        }
         pump();
       }
       xhr.upload.addEventListener('progress', function (e) {
@@ -2277,8 +2287,26 @@
       });
       xhr.addEventListener('load', function () { done(xhr.status); });
       xhr.addEventListener('error', function () { done(0); });
+      if (f.from) { // the server has it: it copies it here
+        xhr.open('POST', outbox() + f.from);
+        xhr.send();
+        return;
+      }
       xhr.open('POST', outbox() + '?name=' + encodeURIComponent(f.name));
       xhr.send(f.file); // its type goes as the Content-Type
+    }
+
+    // A forward's files, on a page with no draft of it. They are the
+    // server's as its fields are: alone they make no draft. None is refused
+    // here, or one would be missing without a word: Send says what is too much.
+    if (forwarding && !had && !hadError) {
+      JSON.parse(bodyEl.dataset.forward).forEach(function (f) {
+        addFile({ name: f.name, type: f.type, size: f.size, inline: false, state: 'up', from: f.from });
+      });
+      serverFiles = files.slice();
+      if (card) opened = current();
+      showChips();
+      pump();
     }
 
     function dropUploads() {
